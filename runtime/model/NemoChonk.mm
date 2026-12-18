@@ -793,10 +793,12 @@ class Nano {
       } else if (grouped && mpp && name == "nano_activation" &&
                  *static_cast<const uint32_t *>(d.bytes[0].data)) {
         continue;
+      } else if (name == "nano_scores" && fast && rows >= 32) {
+        continue;
       } else if (name == "nano_attention" && fast && rows >= 32) {
-        name = "nano_attention_simd";
-        d.threadsPerThreadgroup.x = 32;
-        d.threadgroups.z = rows;
+        extra.add("nano_attention_fused", {output, d.buffers[1].buffer, position, input},
+                  {2, 1, rows}, {32, 1, 1});
+        d = extra.dispatches().back();
       } else if (name == "nano_conv" && fast && rows >= 32) {
         name = "nano_conv_window";
         d.threadgroups.x *= 8;
