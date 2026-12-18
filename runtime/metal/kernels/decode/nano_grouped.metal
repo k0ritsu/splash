@@ -8,7 +8,7 @@ using nano_grouped::experts;
 
 // One thread per expert. Counting and scattering in separate passes keeps
 // scratch fixed even when 4096 rows supply 80 assignments per thread.
-// p = {rows, routes per tile (8 or 16), W1 grid width, W2 grid width}.
+// p = {rows, routes per tile (8 or 32), W1 grid width, W2 grid width}.
 kernel void nano_regroup(device const uint *ids, device Group *groups, device uint *indirect,
                          constant uint4 &p, uint tid [[thread_index_in_threadgroup]],
                          uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
@@ -22,10 +22,13 @@ kernel void nano_regroup(device const uint *ids, device Group *groups, device ui
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
   // Scan padded lengths so every expert starts on a tile boundary.
-  const uint shift = p.y == 8 ? 3 : 4;
-  const uint mask = p.y - 1;
+  const uint shift = p.y == 8 ? 3 : 5;
+  // Each 32-route MPP tile uses two consecutive 16-route records.
+  // The first count also tells the kernel whether the second is live.
+  const uint recordShift = p.y == 8 ? 3 : 4;
+  const uint mask = (1u << recordShift) - 1;
   const uint count = atomic_load_explicit(cursor + tid, memory_order_relaxed);
-  const uint padded = (count + mask) & ~mask;
+  const uint padded = (count + p.y - 1) & ~(p.y - 1);
   const uint local = simd_prefix_exclusive_sum(padded), sum = simd_sum(padded);
   if (!lane) subtotals[sg] = sum;
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -53,7 +56,7 @@ kernel void nano_regroup(device const uint *ids, device Group *groups, device ui
   for (uint i = tid; i < assignments; i += experts) {
     const uint expert = ids[i];
     const uint index = atomic_fetch_add_explicit(cursor + expert, 1, memory_order_relaxed);
-    device Group &g = groups[index >> shift];
+    device Group &g = groups[index >> recordShift];
     if (!(index & mask)) {
       g.expert = expert;
       g.count = min(p.y, ends[expert] - index);
@@ -136,7 +139,7 @@ inline void storeExpert(thread C &c, device float *out, device const Group &g, u
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
     auto dst = reinterpret_cast<device ushort *>(out);
-    for (uint r = 0; r < g.count; ++r)
+    for (uint r = 0; r < min(g.count, 16u); ++r)
       dst[outputOffset(g.routes[r], k) + col + lane] = nano_activate_block(tileValues[r * 32 + lane], true);
     return;
   }
@@ -198,19 +201,14 @@ inline void expertTiles(device const bfloat *x, device const uchar *w, device fl
 
 kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device float *out,
                        device const Group *groups, constant uint &k, uint2 tile [[threadgroup_position_in_grid]],
-                       uint2 grid [[threadgroups_per_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                       uint sg [[simdgroup_index_in_threadgroup]],
                        uint lane [[thread_index_in_simdgroup]]) {
-  // Pair adjacent grid rows only within an expert. The owner processes
-  // both route lists, including a possible partial second tile.
-  const uint peer = tile.y ^ 1u;
-  const uint expert = groups[tile.y].expert;
-  const bool pair = peer < grid.y && groups[peer].expert == expert;
-  if (pair && (tile.y & 1u)) return;
-  auto w = bank + expert * bankBytes;
+  groups += 2 * tile.y;
+  auto w = bank + groups->expert * bankBytes;
   const uint col = (tile.x * (k == 768 ? 1 : 2) + sg) * 32;
   threadgroup float tileValues[16 * 32];
-  if (pair)
-    expertTiles<2>(x, w, out, groups + tile.y, k, col, lane, tileValues);
+  if (groups->count > 16)
+    expertTiles<2>(x, w, out, groups, k, col, lane, tileValues);
   else
-    expertTiles<1>(x, w, out, groups + tile.y, k, col, lane, tileValues);
+    expertTiles<1>(x, w, out, groups, k, col, lane, tileValues);
 }

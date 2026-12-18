@@ -688,7 +688,8 @@ class Nano {
     params = storage(capacity * layout::parameters, "GDP parameters");
     scores = storage(capacity * layout::scores, "attention scores");
     if (capacity > layout::rows) {
-      groups = storage(nano_grouped::capacity(capacity, 8) * sizeof(nano_grouped::Group) / 4, "expert groups");
+      const auto slots = mpp ? 2 * nano_grouped::capacity(capacity, 32) : nano_grouped::capacity(capacity, 8);
+      groups = storage(slots * sizeof(nano_grouped::Group) / 4, "expert groups");
       indirect = storage(6, "expert grids");
     }
     position = storage(2 + capacity, "prompt start, count and IDs");
@@ -744,7 +745,7 @@ class Nano {
     prefill.clear();
     extra = Graph(work.size());
     const bool grouped = rows > layout::rows;
-    const uint32_t tile = mpp ? 16 : 8;
+    const uint32_t tile = mpp ? 32 : 8;
     constexpr uint32_t w2 = 12;
     for (size_t i = 0; i < work.size(); ++i) {
       auto d = work[i];
