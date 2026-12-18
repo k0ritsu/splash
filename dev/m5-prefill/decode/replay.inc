@@ -3,13 +3,16 @@
 // The last layer supplies the same activation and valid route IDs to each
 // layer. Writes clobber transient buffers, so exit after the measurement.
 if (rows == 1 && predict && std::getenv("NANO_REPLAY")) {
-  for (auto family : {"bf16", "head", "mxfp8", "w1", "w2", "index", "select", "attention"}) {
+  for (auto family : {"bf16", "head", "mxfp8", "w1", "w2", "index", "select", "attention",
+                      "nano_read_norm", "nano_read_pair", "nano_conv", "nano_gdp_prepare",
+                      "nano_gdp", "nano_norm", "nano_route", "nano_write", "nano_latent", "nano_sum", "nano_sum_norm_f32",
+                      "nano_activation", "nano_index_input", "nano_index_prepare", "nano_argmax"}) {
     std::vector<metal::ComputeDispatch> group;
     uint64_t bytes = 0;
     for (auto d : work) {
       auto &name = d.pipelineName;
       const uint32_t n = d.threadgroups.x * 8;
-      std::string_view kind;
+      std::string_view kind = name;
       uint64_t size = 0;
       if (name == "nano_gemv_bf16" || name == "nano_gemv_mxfp8" || name == "nano_adaptive_dense") {
         const auto k = *static_cast<const uint32_t *>(d.bytes[0].data);

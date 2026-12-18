@@ -5,11 +5,13 @@
 #include <algorithm>
 #include <bit>
 #include <random>
+#include <string_view>
 #include <vector>
 
 int main(int argc, char **argv) {
   @autoreleasepool {
-    if (argc != 3) return 2;
+    const bool selectionOnly = argc == 4 && std::string_view(argv[3]) == "--selection";
+    if (argc != 3 && !selectionOnly) return 2;
     auto dev = MTLCreateSystemDefaultDevice();
     auto queue = [dev newCommandQueue];
     NSError *error = nil;
@@ -29,40 +31,45 @@ int main(int argc, char **argv) {
       if (cmd.error) { NSLog(@"%@",cmd.error); exit(1); }
       return 1e3 * (cmd.GPUEndTime - cmd.GPUStartTime) / repeat;
     };
-    auto lib = [dev newLibraryWithSource:@R"(
-      #include <metal_stdlib>
-      using namespace metal;
-      kernel void read_only(device const uint4 *src, device uint *out, uint i [[thread_position_in_grid]],
-                            uint count [[threads_per_grid]]) {
-        uint4 sum = 0;
-        #pragma unroll
-        for (uint j = 0; j < 32; ++j) sum += src[i + j * count];
-        uint v = simd_sum(sum.x + sum.y + sum.z + sum.w);
-        if (simd_is_first()) out[i / 32] = v;
-      })" options:nil error:&error];
-    auto read = pipeline(lib, @"read_only");
-    const size_t bytes = 2ull << 30;
-    auto src = alloc(bytes), out = alloc(bytes / 4096);
-    auto data = (unsigned *)src.contents;
-    for (unsigned i = 0; i < bytes / 4; ++i) data[i] = i * 2654435761u;
-    for (int i = 0; i < 15; ++i) {
-      double ms = measure([&](id<MTLComputeCommandEncoder> enc) {
-        [enc setComputePipelineState:read];
-        [enc setBuffer:src offset:0 atIndex:0];
-        [enc setBuffer:out offset:0 atIndex:1];
-        [enc dispatchThreadgroups:MTLSizeMake(bytes / 512 / 256,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
-      }, 8);
-      printf("read %d %.6f %.3f\n", i, ms, bytes / 1e6 / ms);
-    }
-    unsigned sum = 0;
-    for (unsigned j = 0; j < 32; ++j)
-      for (unsigned i = 0; i < 128; ++i) sum += data[j * (bytes / 128) + i];
-    if (((unsigned *)out.contents)[0] != sum) return 1;
-
+    const auto bandwidth = [&] {
+      auto lib = [dev newLibraryWithSource:@R"(
+        #include <metal_stdlib>
+        using namespace metal;
+        kernel void read_only(device const uint4 *src, device uint *out, uint i [[thread_position_in_grid]],
+                              uint count [[threads_per_grid]]) {
+          uint4 sum = 0;
+          #pragma unroll
+          for (uint j = 0; j < 32; ++j) sum += src[i + j * count];
+          uint v = simd_sum(sum.x + sum.y + sum.z + sum.w);
+          if (simd_is_first()) out[i / 32] = v;
+        })" options:nil error:&error];
+      auto read = pipeline(lib, @"read_only");
+      const size_t bytes = 2ull << 30;
+      auto src = alloc(bytes), out = alloc(bytes / 4096);
+      auto data = (unsigned *)src.contents;
+      for (unsigned i = 0; i < bytes / 4; ++i) data[i] = i * 2654435761u;
+      for (int i = 0; i < 15; ++i) {
+        double ms = measure([&](id<MTLComputeCommandEncoder> enc) {
+          [enc setComputePipelineState:read];
+          [enc setBuffer:src offset:0 atIndex:0];
+          [enc setBuffer:out offset:0 atIndex:1];
+          [enc dispatchThreadgroups:MTLSizeMake(bytes / 512 / 256,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+        }, 8);
+        printf("read %d %.6f %.3f\n", i, ms, bytes / 1e6 / ms);
+      }
+      unsigned sum = 0;
+      for (unsigned j = 0; j < 32; ++j)
+        for (unsigned i = 0; i < 128; ++i) sum += data[j * (bytes / 128) + i];
+      if (((unsigned *)out.contents)[0] != sum) exit(1);
+    };
+    if (!selectionOnly) bandwidth();
     auto old = pipeline([dev newLibraryWithURL:[NSURL fileURLWithPath:@(argv[1])] error:&error], @"nano_index_scores");
     auto next = pipeline([dev newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&error], @"nano_index_scores");
     std::mt19937 gen(879);
-    for (unsigned n : {32768u,131072u,262144u}) {
+    const std::vector<unsigned> lengths = selectionOnly
+        ? std::vector<unsigned>{32768, 65536, 98304, 131072, 262144, 524288, 1048576}
+        : std::vector<unsigned>{32768, 131072, 262144};
+    for (unsigned n : lengths) {
       @autoreleasepool {
         const unsigned rows = 256;
         auto q = alloc(rows * 1024), k = alloc(n * 256), weights = alloc(rows * 16), pos = alloc(8);
@@ -73,7 +80,7 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < rows * 4; ++i) ((float *)weights.contents)[i] = (int(gen() % 31) - 15) / 13.f;
         ((unsigned *)pos.contents)[0] = n - rows;
         ((unsigned *)pos.contents)[1] = rows;
-        for (unsigned i = 0; i < 24; ++i) {
+        for (unsigned i = 0; i < (selectionOnly ? 12 : 24); ++i) {
           const bool candidate = (i ^ (i >> 1)) & 1;
           double ms = measure([&](id<MTLComputeCommandEncoder> enc) {
             [enc setComputePipelineState:candidate ? next : old];
@@ -98,10 +105,11 @@ int main(int argc, char **argv) {
           }
         }
         printf("score_error %u %zu %zu %.9g %.9g\n", n, count, changed, peak, std::sqrt(squared / count));
+        if (selectionOnly && changed) return 3;
         auto sel0 = pipeline([dev newLibraryWithURL:[NSURL fileURLWithPath:@(argv[1])] error:&error], @"nano_select");
         auto sel1 = pipeline([dev newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&error], @"nano_select");
         auto ids = alloc(rows * 8192), ref = alloc(rows * 8192);
-        for (unsigned i = 0; i < 24; ++i) {
+        for (unsigned i = 0; i < (selectionOnly ? 12 : 24); ++i) {
           const bool candidate = (i ^ (i >> 1)) & 1;
           double ms = measure([&](id<MTLComputeCommandEncoder> enc) {
             [enc setComputePipelineState:candidate ? sel1 : sel0];
@@ -124,6 +132,10 @@ int main(int argc, char **argv) {
           worst = std::min(worst, common);
         }
         printf("selected %u %u %u %u\n", n, rows * 2048, matches, worst);
+        if (selectionOnly) {
+          if (memcmp(ref.contents, ids.contents, rows * 8192)) return 3;
+          continue;
+        }
         // Replay eight independent key planes. Reuse the same rounded
         // operands across the two engines, with no CPU work inside GPU time.
         auto target = [dev newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&error];
