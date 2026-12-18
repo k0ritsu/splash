@@ -1,0 +1,15 @@
+{"case": "code_python", "n": 1024, "window": 1024, "variant": "base", "sha256": "0ce0d5db68ee8de7b96d55e6db1da4f5c861faf11889009b78e785aaf2e0af65"}
+{"case": "code_python", "n": 1024, "window": 1024, "variant": "pack", "sha256": "0ce0d5db68ee8de7b96d55e6db1da4f5c861faf11889009b78e785aaf2e0af65"}
+{"case": "code_python", "n": 137, "window": 53, "variant": "base", "sha256": "bf999c20403c5c8c09b848fa00085bf6d364ac9939099c8b7acc6e1a723645bd"}
+{"case": "code_python", "n": 137, "window": 53, "variant": "pack", "sha256": "bf999c20403c5c8c09b848fa00085bf6d364ac9939099c8b7acc6e1a723645bd"}
+{"case": "docs", "n": 1024, "window": 1024, "variant": "base", "sha256": "9d8e5fb5d9465a59b5fc076e42d0c6e026c7676356eee9bca67deeb323e7af62"}
+{"case": "docs", "n": 1024, "window": 1024, "variant": "pack", "sha256": "9d8e5fb5d9465a59b5fc076e42d0c6e026c7676356eee9bca67deeb323e7af62"}
+{"case": "tools", "n": 1024, "window": 1024, "variant": "base", "sha256": "4a2c1ebdc51978cbc262b4abaafd4a22789158f2751d785a614bd4437a32256a"}
+{"case": "tools", "n": 1024, "window": 1024, "variant": "pack", "sha256": "4a2c1ebdc51978cbc262b4abaafd4a22789158f2751d785a614bd4437a32256a"}
+{"case": "prose_en", "n": 1024, "window": 1024, "variant": "base", "sha256": "aec818987a034d791b2be90beabefec855953378397091f66054d06b44e90474"}
+{"case": "prose_en", "n": 1024, "window": 1024, "variant": "pack", "sha256": "aec818987a034d791b2be90beabefec855953378397091f66054d06b44e90474"}
+{"case": "code_python", "n": 1024, "window": 1024, "variant": "table", "sha256": "0ce0d5db68ee8de7b96d55e6db1da4f5c861faf11889009b78e785aaf2e0af65"}
+{"case": "code_python", "n": 137, "window": 53, "variant": "table", "sha256": "bf999c20403c5c8c09b848fa00085bf6d364ac9939099c8b7acc6e1a723645bd"}
+{"case": "docs", "n": 1024, "window": 1024, "variant": "table", "sha256": "9d8e5fb5d9465a59b5fc076e42d0c6e026c7676356eee9bca67deeb323e7af62"}
+{"case": "tools", "n": 1024, "window": 1024, "variant": "table", "sha256": "4a2c1ebdc51978cbc262b4abaafd4a22789158f2751d785a614bd4437a32256a"}
+{"case": "prose_en", "n": 1024, "window": 1024, "variant": "table", "sha256": "aec818987a034d791b2be90beabefec855953378397091f66054d06b44e90474"}
