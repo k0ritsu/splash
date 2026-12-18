@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "direct"))
 import native
 
-OBSERVER = """        if (d.pipelineName == "nano_mpp16") {
+OBSERVER = """        if (d.pipelineName == "nano_mpp16" || d.pipelineName == "nano_w2_fast") {
           static unsigned projection = 0;
           if (++projection <= 2) {
             auto save = [](const char *name, const void *ptr, size_t bytes) {
@@ -19,7 +19,18 @@ OBSERVER = """        if (d.pipelineName == "nano_mpp16") {
             save(projection == 1 ? "x1.bin" : "x2.bin", d.buffers[0].buffer.contents(),
                  rows * layout::activation * sizeof(uint16_t));
             if (projection == 1) save("ids.bin", ids.contents(), rows * layout::routes * sizeof(uint32_t));
-            else save("y2.bin", d.buffers[2].buffer.contents(), rows * layout::activation * sizeof(float));
+            else {
+              // Capture pre-rounding FP32 without disturbing the live BF16 slots.
+              auto diagnostic = d;
+              const uint32_t k = 4096;
+              if (d.pipelineName == "nano_w2_fast") {
+                diagnostic.pipelineName = "nano_mpp16";
+                diagnostic.bytes.push_back({4, &k, sizeof(k)});
+                diagnostic.buffers[2].buffer = storage(rows * layout::activation, "W2 replay");
+                (void)gpu.submitCommandAsync({&diagnostic, 1}).wait();
+              }
+              save("y2.bin", diagnostic.buffers[2].buffer.contents(), rows * layout::activation * sizeof(float));
+            }
           }
         }
 """

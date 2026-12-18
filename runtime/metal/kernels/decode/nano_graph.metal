@@ -159,6 +159,23 @@ inline void normalize(threadgroup float *staged, device const float *w, device b
   }
 }
 
+// Keep the ten FP32 FMAs in slot order and feed the rounded sum
+// directly into the same RMS reduction used by nano_norm.
+kernel void nano_sum_norm(device const bfloat *experts, device const float *factors,
+                          device const float *w, device bfloat *out,
+                          uint3 tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  const uint row = tile.z;
+  factors += row * nano_layout::routes;
+  experts += row * nano_layout::routes * 768;
+  threadgroup float staged[769];
+  for (uint i = lane; i < 768; i += 256) {
+    float sum = 0;
+    for (uint j = 0; j < nano_layout::routes; ++j) sum = fma(factors[j], float(experts[j * 768 + i]), sum);
+    staged[i] = bf(sum);
+  }
+  normalize(staged, w, out + row * nano_layout::activation, 768, false, lane);
+}
+
 kernel void nano_norm(device const float *x, device const float *w, device bfloat *out, constant uint2 &params,
                       uint3 tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
   const uint group = tile.x, row = tile.z;

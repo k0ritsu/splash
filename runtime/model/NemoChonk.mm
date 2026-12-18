@@ -748,6 +748,8 @@ class Nano {
     prefill.clear();
     extra = Graph(work.size());
     const bool grouped = rows > layout::rows;
+    // The compact W2 producer and its reducer share one layout.
+    const bool compactW2 = grouped && fast && mpp && gpu.capabilities().gpuClass() == GpuClass::Apple10;
     const uint32_t tile = mpp ? 32 : 8;
     constexpr uint32_t w2 = 12;
     for (size_t i = 0; i < work.size(); ++i) {
@@ -803,7 +805,19 @@ class Nano {
           // The next reader overwrites input after W2. W1 can use it
           // while all expert tiles are still gathering the latent.
           d.buffers[first ? 2 : 0].buffer = input;
+          if (!first && compactW2) {
+            name = "nano_w2_fast";
+            d.bytes.clear();
+          }
         }
+      } else if (compactW2 && name == "nano_sum") {
+        // buildGraph always places the routed 768-channel RMSNorm here.
+        if (i + 1 >= body || work[i + 1].pipelineName != "nano_norm")
+          throw std::logic_error("expected routed expert normalization");
+        const auto &norm = work[++i];
+        extra.add("nano_sum_norm", {expertOutput, factors, norm.buffers[1].buffer, input},
+                  {1, 1, rows}, {256, 1, 1});
+        d = extra.dispatches().back();
       } else if (grouped && mpp && name == "nano_activation" &&
                  *static_cast<const uint32_t *>(d.bytes[0].data)) {
         continue;

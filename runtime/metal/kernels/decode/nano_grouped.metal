@@ -126,8 +126,8 @@ inline void loadExpert(thread A &a, device const bfloat *x, device const Group &
   }
 }
 
-template <class C>
-inline void storeExpert(thread C &c, device float *out, device const Group &g, uint k,
+template <class C, class Out>
+inline void storeExpert(thread C &c, device Out *out, device const Group &g, uint k,
                         uint col, uint lane, threadgroup float *tileValues) {
   // W1 owns exactly one quantization block per route. Reorder the
   // cooperative fragment locally before computing its SIMD maximum.
@@ -147,7 +147,11 @@ inline void storeExpert(thread C &c, device float *out, device const Group &g, u
   for (ushort i = 0; i < c.get_capacity(); ++i) {
     auto ic = c.get_multidimensional_index(i);
     if (uint(ic[1]) < g.count) {
-      out[outputOffset(g.routes[ic[1]], k) + col + ic[0]] = c[i];
+      const uint route = g.routes[ic[1]];
+      // The fast reduction consumes BF16 in router order. Keep the
+      // full FP32 layout for standalone MPP diagnostics.
+      const uint offset = sizeof(Out) == 2 ? route * 768 : outputOffset(route, k);
+      out[offset + col + ic[0]] = Out(c[i]);
     }
   }
 }
@@ -166,8 +170,8 @@ constant constexpr ExpertPairs expertPairs = makeExpertPairs();
 
 // Share one expanded MXFP4 fragment between two independent 16-row
 // products. Singletons retain the same 16x32 shape and K traversal.
-template <ushort Tiles>
-inline void expertTiles(device const bfloat *x, device const uchar *w, device float *out,
+template <ushort Tiles, class Out>
+inline void expertTiles(device const bfloat *x, device const uchar *w, device Out *out,
                         device const Group *groups, uint k, uint col, uint lane, threadgroup float *tileValues) {
   using namespace mpp::tensor_ops;
 
@@ -231,4 +235,16 @@ kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device 
   } else {
     expertTiles<1>(x, w, out, groups, 4096, col, lane, tileValues);
   }
+}
+
+kernel void nano_w2_fast(device const bfloat *x, device const uchar *bank, device bfloat *out,
+                         device const Group *groups, uint2 tile [[threadgroup_position_in_grid]],
+                         uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  groups += 2 * tile.y;
+  auto w = bank + groups->expert * bankBytes;
+  const uint col = (tile.x * 2 + sg) * 32;
+  if (groups->count > 16)
+    expertTiles<2>(x, w, out, groups, 4096, col, lane, nullptr);
+  else
+    expertTiles<1>(x, w, out, groups, 4096, col, lane, nullptr);
 }
