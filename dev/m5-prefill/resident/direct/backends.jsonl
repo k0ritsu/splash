@@ -1,0 +1,29 @@
+{"backend": "mlx", "mlx": "0.32.5", "mlx_lm": "0.32.3.dev8+g0d4d3d04f", "wy": true, "revision": "jundot/omlx/03e754ba65a499ff12a074584a6e619d9dbabbc2"}
+{"corpus": "code_python", "dtype": "mlx.core.float32", "last": 9178}
+{"corpus": "docs", "dtype": "mlx.core.float32", "last": 1115}
+{"corpus": "tools", "dtype": "mlx.core.float32", "last": 1110}
+{"corpus": "prose_en", "dtype": "mlx.core.float32", "last": 28727}
+{"corpus": "novel_en", "dtype": "mlx.core.float32", "last": 8903}
+{"backend": "omlx", "mlx": "0.32.5", "mlx_lm": "0.32.3.dev8+g0d4d3d04f", "wy": true, "revision": "jundot/omlx/03e754ba65a499ff12a074584a6e619d9dbabbc2"}
+{"corpus": "code_python", "dtype": "mlx.core.float32", "last": 9178}
+{"corpus": "docs", "dtype": "mlx.core.float32", "last": 1115}
+{"corpus": "tools", "dtype": "mlx.core.float32", "last": 1110}
+{"corpus": "prose_en", "dtype": "mlx.core.float32", "last": 28727}
+{"corpus": "novel_en", "dtype": "mlx.core.float32", "last": 8903}
+{"backend": "gdp1", "mlx": "0.32.5", "mlx_lm": "0.32.3.dev8+g0d4d3d04f", "wy": true, "revision": "jundot/omlx/03e754ba65a499ff12a074584a6e619d9dbabbc2"}
+{"corpus": "code_python", "dtype": "mlx.core.float32", "last": 9178}
+{"corpus": "docs", "dtype": "mlx.core.float32", "last": 1115}
+{"corpus": "tools", "dtype": "mlx.core.float32", "last": 1110}
+{"corpus": "prose_en", "dtype": "mlx.core.float32", "last": 28727}
+{"corpus": "novel_en", "dtype": "mlx.core.float32", "last": 8903}
+{"backend": "w21", "mlx": "0.32.5", "mlx_lm": "0.32.3.dev8+g0d4d3d04f", "wy": true, "revision": "jundot/omlx/03e754ba65a499ff12a074584a6e619d9dbabbc2"}
+{"corpus": "code_python", "first_w2_changed": 633, "size": 7864320, "max_abs": 0.00390625}
+{"corpus": "code_python", "dtype": "mlx.core.float32", "last": 9178}
+{"corpus": "docs", "first_w2_changed": 670, "size": 7864320, "max_abs": 0.00390625}
+{"corpus": "docs", "dtype": "mlx.core.float32", "last": 1115}
+{"corpus": "tools", "first_w2_changed": 623, "size": 7864320, "max_abs": 0.00390625}
+{"corpus": "tools", "dtype": "mlx.core.float32", "last": 1110}
+{"corpus": "prose_en", "first_w2_changed": 532, "size": 7864320, "max_abs": 0.001953125}
+{"corpus": "prose_en", "dtype": "mlx.core.float32", "last": 28727}
+{"corpus": "novel_en", "first_w2_changed": 521, "size": 7864320, "max_abs": 0.00390625}
+{"corpus": "novel_en", "dtype": "mlx.core.float32", "last": 8903}
