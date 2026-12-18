@@ -2,13 +2,59 @@
 #include "metal/kernels/common/nano_grouped.h"
 
 namespace nano_gemv {
-template <bool BF16, bool FP8>
+inline half4 mxfp8_halves(uint word) {
+  // Put each code's sign in bit 14 and double only that bit. Each sum
+  // fits in 16 bits, including the negative subnormal encodings.
+  const uint2 bits = uint2(word << 7, word >> 1) & 0x7f807f80u;
+  return as_type<half4>(bits + (bits & 0x40004000u)).xzyw;
+}
+
+inline bfloat2 mxfp8_bfloat(float2 values) {
+  // The checked scale exponents [10, 246] take every nonzero E4M3
+  // into normal BF16 exactly, so the low 16 bits are already zero.
+  return as_type<bfloat2>(as_type<ushort4>(values).yw);
+}
+
+template <bool Decode>
+inline void mxfp8_step(Eight a, Eight b, uint2 u, uint2 v, float2 scale, thread float2 (&acc)[2]) {
+#pragma unroll
+  for (uint t = 0; t < 2; ++t) {
+    const half4 left = Decode ? mxfp8_halves(u[t]) : quant_e4m3_word(u[t]);
+    const half4 right = Decode ? mxfp8_halves(v[t]) : quant_e4m3_word(v[t]);
+#pragma unroll
+    for (uint j = 0; j < 4; ++j) {
+      const float2 values = float2(left[j], right[j]) * scale;
+      sgmatrix::mma_acc<bfloat>(acc[j % 2], bfloat2(a[t * 4 + j], b[t * 4 + j]),
+                                Decode ? mxfp8_bfloat(values) : bfloat2(values));
+    }
+  }
+}
+
+template <bool BF16, bool FP8, bool PairScales = false>
 inline float2 partial(device const Eight *x, device const uchar *w, uint k, uint tile, uint tiles,
                       uint sg, sgmatrix::Lane l) {
   const uint steps = k / 64, first = sg * steps / 8, last = (sg + 1) * steps / 8;
   const ulong stride = FP8 ? ulong(k) : BF16 ? ulong(k) * 2 : ulong(k / 2);
   device const uchar *w0 = w + (tile * 8 + l.fn) * stride, *w1 = w0 + stride;
   float2 acc[2] = {float2(0), float2(0)};
+  if constexpr (PairScales) {
+    // All Nano MXFP8 widths (3072, 4096, 12288) give an even number of
+    // steps per split. Four consecutive scales cover two 64-input steps.
+    auto scales = reinterpret_cast<device const uint *>(w + tiles * 8 * stride) + (tile * 8 + l.fn) * (k / 128);
+    for (uint s = first; s < last; s += 2) {
+      const uint2 pair = uint2(scales[s / 2], scales[k / 128 + s / 2]) >> (8 * (l.fm / 4));
+#pragma unroll
+      for (uint i = 0; i < 2; ++i) {
+        const uint base = (s + i) * 8, run = base + l.fm;
+        const uint2 u = reinterpret_cast<device const uint2 *>(w0)[run];
+        const uint2 v = reinterpret_cast<device const uint2 *>(w1)[run];
+        // Loader validates exponents in [10, 246], so e + 8 is finite.
+        const float2 scale = as_type<float2>((((pair >> (16 * i)) & 255u) + 8u) << 23);
+        mxfp8_step<true>(x[base + l.fn], x[base + l.fn + 1], u, v, scale, acc);
+      }
+    }
+    return acc[0] + acc[1];
+  }
   for (uint s = first; s < last; ++s) {
     const Eight a = x[s * 8 + l.fn], b = x[s * 8 + l.fn + 1];
     const uint run = s * 8 + l.fm;
@@ -17,14 +63,7 @@ inline float2 partial(device const Eight *x, device const uchar *w, uint k, uint
       const uint2 u = reinterpret_cast<device const uint2 *>(w0)[run];
       const uint2 v = reinterpret_cast<device const uint2 *>(w1)[run];
       const float2 scale = float2(quant_mxfp8_scale(scales[run / 4]), quant_mxfp8_scale(scales[k / 32 + run / 4]));
-#pragma unroll
-      for (uint t = 0; t < 2; ++t) {
-        const half4 left = quant_e4m3_word(u[t]), right = quant_e4m3_word(v[t]);
-#pragma unroll
-        for (uint j = 0; j < 4; ++j)
-          sgmatrix::mma_acc<bfloat>(acc[j % 2], bfloat2(a[t * 4 + j], b[t * 4 + j]),
-                                    bfloat2(float2(left[j], right[j]) * scale));
-      }
+      mxfp8_step<false>(a, b, u, v, scale, acc);
     } else if constexpr (BF16) {
       const Eight u = reinterpret_cast<device const Eight *>(w0)[run];
       const Eight v = reinterpret_cast<device const Eight *>(w1)[run];
@@ -52,7 +91,7 @@ inline void project(device const Eight *x, device const uchar *w, device float2 
   // In prefill the eight MMA rows consume distinct prompt activations.
   // A partial tile can read padded rows, but only live rows enter state updates.
   if constexpr (Batch) x += l.fm * (nano_layout::activation / 8);
-  const float2 sum = partial<BF16, FP8>(x, w, k, tile, tiles, sg, l);
+  const float2 sum = partial<BF16, FP8, FP8 && !Batch>(x, w, k, tile, tiles, sg, l);
   // Combine even and odd FP32 chains first, then add splits in order.
   if constexpr (Batch) {
     parts[sg * 32 + lane] = sum;
@@ -110,6 +149,48 @@ NANO_WIDE(nano_wide_bf16, false)
 NANO_WIDE(nano_wide_mxfp8, true)
 #undef NANO_WIDE
 
+// Decode two E2M1 nibbles 16 bits apart as exact binary16 values.
+// The exponent bias changes by 14 and kFP4Values includes a factor
+// of two. Keep the final multiply by the E8M0 scale in FP32.
+inline float2 nano_unpack_pair(nano_gemv::Codes c, uint j) {
+  const uint magnitude = c.packed & 0x77777777u;
+  const uint signs = c.packed & (magnitude + 0x77777777u) & 0x88888888u;
+  const uint mag = ((magnitude >> (4 * j)) & 0x00070007u) << 9;
+  const uint sign = ((signs >> (4 * j)) & 0x00080008u) << 12;
+  return float2(as_type<half2>(mag | sign) * 32768.h) * c.scale;
+}
+
+// Each step covers 64 inputs. Retain the two independent MMA chains
+// across all steps in a split, unrolling W2 four steps at a time.
+template <uint k, uint Steps, bool Batch>
+inline void bank_steps(device const nano_gemv::Eight *x, device const uchar *w, uint row,
+                       uint first, sgmatrix::Lane l, thread float2 (&acc)[2]) {
+  if constexpr (Batch) {
+    nano_expert_steps<k, Steps>(x, w, row, first, l, acc);
+    return;
+  }
+  device const uchar *w0 = w + row * (k / 2);
+  device const uchar *sc = w + 4096 * 768 / 2 + row * (k / 32);
+#pragma unroll(4)
+  for (uint s = 0; s < Steps; ++s) {
+    const uint base = (first + s) * 8;
+    const auto a = x[base + l.fn], b = x[base + l.fn + 1];
+    const auto c0 = nano_gemv::Codes::load(w0, sc, base + l.fm);
+    const auto c1 = nano_gemv::Codes::load(w0 + k / 2, sc + k / 32, base + l.fm);
+    float2 u[4], v[4];
+#pragma unroll
+    for (uint i = 0; i < 4; ++i) {
+      u[i] = nano_unpack_pair(c0, i);
+      v[i] = nano_unpack_pair(c1, i);
+    }
+#pragma unroll
+    for (uint j = 0; j < 8; ++j) {
+      const float2 weight = float2(u[j % 4][j / 4], v[j % 4][j / 4]);
+      sgmatrix::mma_acc<float>(acc[j % 2], float2(a[j], b[j]), weight);
+    }
+  }
+}
+
 // A bank contains 512 consecutive [codes, scales] pairs. Selection stays
 // on device. The second projection consumes one activation per selected row.
 template <bool Batch>
@@ -133,8 +214,8 @@ inline void project_bank(device const nano_gemv::Eight *x, device const uchar *b
     float2 total = 0;
     for (uint first = 0; first < 12; first += 3) {
       float2 one[2] = {float2(0), float2(0)}, two[2] = {float2(0), float2(0)};
-      nano_expert_steps<768, 1>(x, w, row, first, l, one);
-      nano_expert_steps<768, 2>(x, w, row, first + 1, l, two);
+      bank_steps<768, 1, Batch>(x, w, row, first, l, one);
+      bank_steps<768, 2, Batch>(x, w, row, first + 1, l, two);
       total += one[0] + one[1];
       total += two[0] + two[1];
     }
@@ -145,7 +226,7 @@ inline void project_bank(device const nano_gemv::Eight *x, device const uchar *b
   // W2 retains eight simdgroups per tile, one for each split.
   float2 acc[2] = {float2(0), float2(0)};
   // Inactive MMA rows use a valid activation address and never store.
-  nano_expert_steps<4096, 8>(x + min(slot, 9u) * 512, w, tile.x * 8 + l.fn, sg * 8, l, acc);
+  bank_steps<4096, 8, Batch>(x + min(slot, 9u) * 512, w, tile.x * 8 + l.fn, sg * 8, l, acc);
   constexpr uint stride = Batch ? 32 : 4;
   const uint pair = Batch ? lane : l.fn / 2;
   if (Batch || !l.fm) parts[sg * stride + pair] = acc[0] + acc[1];
