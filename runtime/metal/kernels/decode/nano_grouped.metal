@@ -221,8 +221,14 @@ kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device 
   auto w = bank + groups->expert * bankBytes;
   const uint col = (tile.x * (k == 768 ? 1 : 2) + sg) * 32;
   threadgroup float tileValues[16 * 32];
-  if (groups->count > 16)
-    expertTiles<2>(x, w, out, groups, k, col, lane, tileValues);
-  else
-    expertTiles<1>(x, w, out, groups, k, col, lane, tileValues);
+  if (k == 768) {
+    if (groups->count > 16)
+      expertTiles<2>(x, w, out, groups, 768, col, lane, tileValues);
+    else
+      expertTiles<1>(x, w, out, groups, 768, col, lane, tileValues);
+  } else if (groups->count > 16) {
+    expertTiles<2>(x, w, out, groups, 4096, col, lane, tileValues);
+  } else {
+    expertTiles<1>(x, w, out, groups, 4096, col, lane, tileValues);
+  }
 }
