@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <cstdio>
+#include <cstdlib>
 #include <numeric>
 #include <unordered_map>
 
@@ -84,9 +85,29 @@ struct State {
   std::vector<Row> keys, values;
 };
 
+// Per-token wall times in ms. GPU times are contained in submit, not additive.
+struct Profile {
+  bool enabled = std::getenv("SPLASH_NANO_PROFILE") != nullptr;
+  double start = 0, load = 0, submit = 0, gpu = 0, expertGpu = 0, headGpu = 0;
+  double quant = 0, gdp = 0, attention = 0, activation = 0;
+  uint64_t loaded = 0;
+  unsigned commands = 0, dispatches = 0;
+
+  double now() const { return enabled ? awakeMilliseconds() : 0; }
+
+  void report() const {
+    if (enabled)
+      std::fprintf(stderr, "nano wall=%.3f load=%.3f MiB=%.2f submit=%.3f gpu=%.3f expert_gpu=%.3f head_gpu=%.3f "
+                           "quant=%.3f gdp=%.3f attention=%.3f activation=%.3f commands=%u dispatches=%u\n",
+                   now() - start, load, loaded / 1048576., submit, gpu, expertGpu, headGpu, quant, gdp, attention,
+                   activation, commands, dispatches);
+  }
+};
+
 // Reuse Splash's native row readers and float projections. Expert matrices
 // stay packed and are materialized only on their first selection.
 class Nano {
+  Profile profile;
   metal::MetalBackend gpu;
   SafetensorsCheckpoint checkpoint;
   metal::MetalBuffer input, output;
@@ -116,6 +137,7 @@ class Nano {
   }
 
   ops::QuantizedSegment load(const std::string &name, uint32_t n, uint32_t k, bool expert, bool scaled) {
+    const auto started = profile.now();
     const auto format = expert ? GGUF_FMT_MXFP4 : GGUF_FMT_BF16;
     const auto stride = ops::QuantizedSegment::rowBytes(format, k);
     auto buffer = gpu.allocateBuffer(n * stride, metal::BufferStorage::Shared, name);
@@ -138,19 +160,36 @@ class Nano {
         }
       }
     }
+    profile.load += profile.now() - started;
+    profile.loaded += n * stride;
     return ops::QuantizedSegment::rows(format, n, k, std::move(buffer));
   }
 
   enum class Mode { BF16, MXFP8, Expert, Float };
+  void submit(const metal::CommandGraph &graph, Mode mode, uint32_t n) {
+    const auto started = profile.now();
+    const auto timing = gpu.submitCommandAsync(graph.dispatches()).wait();
+    if (profile.enabled) {
+      profile.submit += profile.now() - started;
+      ++profile.commands;
+      profile.dispatches += graph.dispatches().size();
+      profile.gpu += timing.gpuSeconds * 1000;
+      if (mode == Mode::Expert) profile.expertGpu += timing.gpuSeconds * 1000;
+      if (n == vocab) profile.headGpu += timing.gpuSeconds * 1000;
+    }
+  }
+
   Row linear(const std::string &name, Row x, uint32_t n, Mode mode = Mode::BF16) {
     auto it = matrices.find(name);
     if (it == matrices.end())
       it = matrices.emplace(name, load(name, n, x.size(), mode == Mode::Expert, mode == Mode::MXFP8)).first;
+    const auto started = profile.now();
     if (mode == Mode::Expert || mode == Mode::MXFP8) quantize(x);
     std::ranges::transform(x, static_cast<uint16_t *>(input.contents()), roundBfloat16);
+    profile.quant += profile.now() - started;
     metal::CommandGraph graph;
     ops::addGgufFloat(graph, input, it->second, output, 1, n, 0, ops::FloatOutput::Float32, ops::FloatTile::Simdgroup);
-    (void)gpu.submitCommandAsync(graph.dispatches()).wait();
+    submit(graph, mode, n);
     auto *y = static_cast<float *>(output.contents());
     Row result(y, y + n);
     if (mode != Mode::Float) std::ranges::transform(result, result.begin(), bf);
@@ -207,6 +246,7 @@ class Nano {
     const auto &bias = weights(p + "decay.dt_bias", heads);
     const auto &a = weights(p + "decay.A_log", heads);
     const auto &scale = weights(p + "o_norm.weight", heads * dv);
+    const auto started = profile.now();
     state.recurrent.resize(heads * dv * dk);
     for (int h = 0; h < heads; ++h) {
       const float t = dt[h] + bias[h];
@@ -232,6 +272,7 @@ class Nano {
         y[j] = bf(dot(matrix.subspan(j * dk, dk), query) * inv) * (y[j] * sigmoid(y[j]));
       norm(y, View(scale).subspan(h * dv, dv));
     }
+    profile.gdp += profile.now() - started;
     return linear(p + "wo", gate, width);
   }
 
@@ -240,6 +281,7 @@ class Nano {
     auto q = linear(p + "wq", x, heads * dim, Mode::MXFP8);
     state.keys.push_back(linear(p + "wk", x, dim, Mode::MXFP8));
     state.values.push_back(linear(p + "wv", x, dim, Mode::MXFP8));
+    const auto started = profile.now();
     quantize(state.keys.back(), 128);
     quantize(state.values.back(), 128);
     // NoPE. Within DSA top-k every causal position is visible.
@@ -267,16 +309,19 @@ class Nano {
       }
       for (float &z : out) z = bf(z / total);
     }
+    profile.attention += profile.now() - started;
     return linear(p + "wo", y, width, Mode::MXFP8);
   }
 
   Row ffn(const std::string &p, const Row &x, int hidden, Mode mode) {
     auto y = linear(p + ".w1", x, hidden, mode);
+    const auto started = profile.now();
     for (float &z : y) {
       float a = 16.f * std::tanh(std::max(z, 0.f) / 16.f);
       if (mode == Mode::Expert) a = bf(a);
       z = bf(a * a);
     }
+    profile.activation += profile.now() - started;
     return linear(p + ".w2", y, x.size(), mode);
   }
 
@@ -316,6 +361,8 @@ public:
         output(gpu.allocateBuffer(vocab * 4, metal::BufferStorage::Shared, "projection")) {}
 
   int step(int token, bool predict, const ObserveRow &observe) {
+    profile = {};
+    profile.start = profile.now();
     std::array<uint16_t, width> embedding;
     tensor("tok_embeddings.weight", "BF16", {vocab, width})
         .read(token * sizeof(embedding), {reinterpret_cast<uint8_t *>(embedding.data()), sizeof(embedding)});
@@ -341,7 +388,10 @@ public:
       if (observe) observe(streams);
     }
     checkpoint.checkUnchanged();
-    if (!predict && !observe) return -1;
+    if (!predict && !observe) {
+      profile.report();
+      return -1;
+    }
     auto x = read(streams, "wide_residual_readout", "norm");
     auto logits = linear("output", x, vocab, Mode::Float);
     if (!std::ranges::all_of(logits, [](float v) { return std::isfinite(v); }))
@@ -350,7 +400,9 @@ public:
       observe(x);
       observe(logits);
     }
-    return std::ranges::max_element(logits) - logits.begin();
+    const int next = std::ranges::max_element(logits) - logits.begin();
+    profile.report();
+    return next;
   }
 
   double allocatedGiB() const { return gpu.memoryStats().allocatedBytes / double(1ULL << 30); }
