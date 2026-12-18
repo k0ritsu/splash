@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <numeric>
 #include <random>
 #include <vector>
@@ -77,6 +78,112 @@ int main() {
         }
       }
       printf("verified %u through %u\n", start + 1, start + rows);
+    }
+    // Exercise every radix refinement and overflow of the per-SIMD
+    // candidate cache. The last row has the full model context.
+    {
+      constexpr unsigned stride = 1u << 20, rows = 4;
+      auto scores = alloc(rows * stride * 4), ids = alloc(rows * 2048 * 4), pos = alloc(8);
+      ((unsigned *)pos.contents)[0] = stride - rows;
+      ((unsigned *)pos.contents)[1] = rows;
+      auto s = (float *)scores.contents;
+      for (unsigned i = 0; i < stride; ++i) {
+        s[i] = i & 1 ? -0.f : 0.f;
+        s[stride + i] = std::bit_cast<float>(0xbf800000u + (i * 533u % 1024));
+        s[2 * stride + i] = i % 997 == 0 ? 1.f : -1.f;
+        s[3 * stride + i] = float(i);
+      }
+      // Invisible values would outrank every legal key.
+      for (unsigned r = 0; r < rows; ++r)
+        for (unsigned i = stride - rows + r + 1; i < stride; ++i) s[r * stride + i] = 1e20f;
+      auto cmd = [queue commandBuffer];
+      auto ps = [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"nano_select"] error:&error];
+      if (!ps) { NSLog(@"%@", error); return 1; }
+      auto enc = [cmd computeCommandEncoder];
+      [enc setComputePipelineState:ps];
+      [enc setBuffer:scores offset:0 atIndex:0];
+      [enc setBuffer:pos offset:0 atIndex:1];
+      [enc setBuffer:ids offset:0 atIndex:2];
+      [enc setBytes:&stride length:4 atIndex:3];
+      [enc dispatchThreadgroups:MTLSizeMake(1, 1, rows) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
+      [enc endEncoding];
+      [cmd commit];
+      [cmd waitUntilCompleted];
+      if (cmd.error) { NSLog(@"%@", cmd.error); return 1; }
+      for (unsigned r = 0; r < rows; ++r) {
+        std::vector<unsigned> order(stride - rows + r + 1);
+        std::iota(order.begin(), order.end(), 0);
+        const auto row = s + r * stride;
+        std::partial_sort(order.begin(), order.begin() + 2048, order.end(), [&](unsigned a, unsigned b) {
+          return row[a] == row[b] ? a < b : row[a] > row[b];
+        });
+        std::sort(order.begin(), order.begin() + 2048);
+        if (!std::equal(order.begin(), order.begin() + 2048, (unsigned *)ids.contents + r * 2048)) {
+          printf("long selection failed for row %u\n", r);
+          return 1;
+        }
+      }
+      printf("verified long ties, signed zeros and causal masking through %u\n", stride);
+    }
+    // Compact the causal set on the CPU. Poison every omitted or future
+    // value. Both Metal paths must reproduce a dense call on the compact KV.
+    auto x = alloc(262144 * 4), cache = alloc(4128 * 512 * 2), compact = alloc(2048 * 512 * 2);
+    auto selected = alloc(2048 * 4), pos = alloc(8), table = alloc(30001 * 8);
+    auto scores = alloc(16 * 2048 * 4), out = alloc(4096 * 2);
+    std::mt19937 gen(33);
+    auto kv = (uint16_t *)cache.contents;
+    auto keys = (unsigned *)selected.contents;
+    auto randomValue = [&] { return float(int(gen() % 17) - 8) / 8.f; };
+    for (unsigned j = 0; j < 4096; ++j) ((float *)x.contents)[j] = randomValue();
+    std::fill_n(kv, 4128 * 512, uint16_t(0x4300));
+    for (unsigned i = 0; i < 2048; ++i) {
+      keys[i] = 2 * i + 1;
+      for (unsigned j = 0; j < 512; ++j)
+        ((uint16_t *)compact.contents)[i * 512 + j] = kv[keys[i] * 512 + j] =
+            std::bit_cast<unsigned>(randomValue()) >> 16;
+    }
+    auto exp = (float *)table.contents;
+    for (int i = -15000; i <= 15000; ++i) {
+      double v = std::exp2(i / 128.);
+      *exp++ = float(v);
+      *exp++ = float(v - float(v));
+    }
+    for (bool fused : {false, true}) {
+      std::vector<uint16_t> expected;
+      for (bool sparse : {false, true}) {
+        auto cmd = [queue commandBuffer];
+        auto kvBuffer = sparse ? cache : compact;
+        ((unsigned *)pos.contents)[0] = sparse ? 4095 : 2047;
+        ((unsigned *)pos.contents)[1] = 1;
+        auto dispatch = [&](NSString *name, NSArray<id<MTLBuffer>> *buffers, unsigned groups, unsigned threads) {
+          auto ps = [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&error];
+          if (!ps) { NSLog(@"%@", error); exit(1); }
+          auto enc = [cmd computeCommandEncoder];
+          [enc setComputePipelineState:ps];
+          unsigned i = 0;
+          for (id<MTLBuffer> buf in buffers) [enc setBuffer:buf offset:0 atIndex:i++];
+          [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+          [enc endEncoding];
+        };
+        if (fused) {
+          dispatch(@"nano_attention_fused", @[x,kvBuffer,pos,out,selected], 2, 32);
+        } else {
+          dispatch(@"nano_scores", @[x,kvBuffer,pos,scores,selected], 128, 256);
+          dispatch(@"nano_attention", @[scores,kvBuffer,pos,out,table,selected], 16, 256);
+        }
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.error) { NSLog(@"%@", cmd.error); return 1; }
+        auto data = (uint16_t *)out.contents;
+        if (!sparse) {
+          expected.assign(data, data + 4096);
+          std::fill_n(data, 4096, 0xffff);
+        } else if (!std::equal(expected.begin(), expected.end(), data)) {
+          printf("sparse gather failed (fused=%d)\n", fused);
+          return 1;
+        }
+      }
+      printf("verified sparse gather (fused=%d)\n", fused);
     }
   }
 }

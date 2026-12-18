@@ -123,6 +123,7 @@ def main():
                     str(args.max_tokens),
                     str(tokenizer.eos_id),
                 ],
+                check=False,
                 input=" ".join(map(str, ids)),
                 text=True,
                 stdout=subprocess.PIPE,

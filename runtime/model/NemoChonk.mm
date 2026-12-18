@@ -878,6 +878,61 @@ class Nano {
     preparedRows = rows;
   }
 
+  // Diagnostic only. Compare the first and last sparse query of a window
+  // before the next layer reuses the score slab and the selected indices.
+  void verifySelection(const metal::ComputeDispatch &d, uint32_t first, uint32_t rows) {
+    const auto *q = static_cast<const uint16_t *>(d.buffers[0].buffer.contents());
+    const auto *k = static_cast<const uint16_t *>(d.buffers[1].buffer.contents());
+    const auto *weights = static_cast<const float *>(d.buffers[2].buffer.contents());
+    const auto *scores = static_cast<const float *>(indexScores.contents());
+    const auto *ids = static_cast<const uint32_t *>(selected.contents());
+    const auto start = first < topK ? topK - first : 0u;
+    for (uint32_t r = start; r < rows; ++r) {
+      if (r != start && r + 1 != rows) continue;
+      const auto n = first + r + 1;
+      const auto *s = scores + size_t(r) * cacheRows;
+      std::vector<uint32_t> order(n);
+      std::iota(order.begin(), order.end(), 0);
+      std::vector<double> reference(n);
+      double maxError = 0;
+      for (uint32_t i = 0; i < n; ++i) {
+        double sum = 0, magnitude = 0;
+        for (uint32_t h = 0; h < 4; ++h) {
+          const auto *query = q + (r * 4 + h) * 128;
+          double dot = 0;
+          for (uint32_t j = 0; j < 128; ++j) {
+            double product = double(widenBfloat16(query[j])) * widenBfloat16(k[i * 128 + j]);
+            dot += product;
+            magnitude += std::abs(weights[r * 4 + h] * product);
+          }
+          sum += weights[r * 4 + h] * std::max(dot, 0.);
+        }
+        reference[i] = sum;
+        const double error = std::abs(sum - s[i]);
+        // The signed result can cancel. Bound forward error against
+        // absolute products, allowing 256 FP32 unit roundoffs.
+        if (!std::isfinite(sum) || !std::isfinite(s[i]) || error > 0x1p-16 * magnitude)
+          throw std::runtime_error("DSA score outside FP32 reduction bound");
+        maxError = std::max(maxError, error);
+      }
+      auto select = [&](const auto &values) {
+        std::partial_sort(order.begin(), order.begin() + topK, order.end(), [&](auto a, auto b) {
+          return values[a] == values[b] ? a < b : values[a] > values[b];
+        });
+        std::sort(order.begin(), order.begin() + topK);
+      };
+      select(s);
+      const auto *actual = ids + r * topK;
+      if (!std::equal(order.begin(), order.begin() + topK, actual))
+        throw std::runtime_error("DSA causal top-k differs from CPU sort");
+      select(reference);
+      uint32_t common = 0;
+      for (int j = 0; j < topK; ++j)
+        common += std::binary_search(order.begin(), order.begin() + topK, actual[j]);
+      std::fprintf(stderr, "DSA visible=%u max_error=%.9g fp64_common=%u\n", n, maxError, common);
+    }
+  }
+
   int gpuStep(std::span<const int> tokens, bool predict, const ObserveRow &observe) {
     profile = {};
     profile.start = profile.now();
@@ -895,8 +950,19 @@ class Nano {
     if (!predict && !observe) work = work.first(rows > 1 ? prefillBody : body);
     const auto started = profile.now();
     metal::CommandTiming timing;
-    const bool split = rows > 1 && std::getenv("SPLASH_NANO_KERNEL_PROFILE");
-    if (split) {
+    const bool verify = std::getenv("SPLASH_NANO_VERIFY_DSA") && stepIndex > topK;
+    const bool split = !verify && rows > 1 && std::getenv("SPLASH_NANO_KERNEL_PROFILE");
+    if (verify) {
+      size_t begin = 0;
+      for (size_t i = 1; i < work.size(); ++i) {
+        if (work[i].pipelineName != "nano_select") continue;
+        timing.gpuSeconds += gpu.submitCommandAsync(work.subspan(begin, i + 1 - begin)).wait().gpuSeconds;
+        verifySelection(work[i - 1], args[0], rows);
+        begin = i + 1;
+        ++profile.commands;
+      }
+      timing.gpuSeconds += gpu.submitCommandAsync(work.subspan(begin)).wait().gpuSeconds;
+    } else if (split) {
       std::unordered_map<std::string, double> totals;
       for (const auto &d : work) {
         const double seconds = gpu.submitCommandAsync({&d, 1}).wait().gpuSeconds;
@@ -908,7 +974,7 @@ class Nano {
       timing = gpu.submitCommandAsync(work).wait();
     }
     profile.submit = profile.now() - started;
-    profile.commands = split ? work.size() : 1;
+    profile.commands += split ? work.size() : 1;
     profile.dispatches = work.size();
     profile.gpu = timing.gpuSeconds * 1000;
     int next = -1;
