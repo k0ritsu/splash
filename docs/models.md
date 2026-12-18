@@ -1,5 +1,79 @@
 # Models
 
+## NemoChonk Nano Preview
+
+Use `splash generate` for one greedy text sequence with a local
+[mistralai/NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)
+checkpoint. Keep `params.json`, `tekken.json` and the four consolidated
+safetensors shards together. Install `uv` for the optional Tekken dependency.
+On first use it downloads mistral-common into an isolated environment.
+
+```sh
+MODEL="$HOME/Documents/Strata/Models/NemoChonk-Nano"
+./splash generate --model-dir "$MODEL" --prompt 'Назови столицу Франции одним словом.'
+./splash generate --model-dir "$MODEL" --raw --prompt 'The capital of France is' --max-tokens 12
+```
+
+Chat uses one user message and `--reasoning-effort low` by default. It also
+accepts `high` and `max`. The output contains the final answer. Reasoning
+counts toward `--max-tokens` (default 128), so raise it if generation stops
+during reasoning. Use `--raw` for a BOS-prefixed completion. The native
+runtime reports time to the first token including weight loading, the number
+and duration of subsequent steps, and allocated Metal memory on stderr.
+
+This path supports up to 2048 tokens total, including the requested output.
+Within the checkpoint's DSA top-k every causal position is visible. The decoder
+uses full NoPE multi-query attention in those layers and three sequential
+Gated DeltaProduct updates per token in the recurrent layers. It loads routed
+experts on demand and retains them for the sequence. Memory grows with the
+number of distinct experts used. The full set of text projection weights
+takes about 52.4 GiB. This command runs independently of the HTTP server,
+with no vision, MTP, DFlash, or persistent prefix cache.
+
+To compare the native residuals after all 72 sublayers, final normalization,
+logits and greedy IDs against the CPU PyTorch translation of the
+[Mistral reference](https://github.com/mistral/Mistral5-NemoChonk-Preview/tree/16916ca8d880553d3fa46e40715654c1b6d2f2c3/vllm/models/mistral/mistral_large5/nvidia),
+run the following from the source checkout after building. The reference
+also needs the checkpoint's consolidated safetensors index.
+
+```sh
+uv run --python 3.13 --with torch --with numpy --with safetensors \
+  dev/nemochonk_reference.py --model "$MODEL" --tokens 1 1000 1234 \
+  --dump /tmp/nano.npz --check-native build/splash
+NEMOCHONK_MODEL="$MODEL" uv run --python 3.13 --with mistral-common==2.0.0rc1 \
+  python -m unittest dev.tests.server.test_nemochonk_tokenizer
+```
+
+The short-prefix check requires identical greedy IDs. To isolate a discrepancy
+on a longer prompt, replay the native residuals through each PyTorch sublayer
+individually. Use the same input IDs for both commands.
+
+```sh
+echo '1 1000 1234' | build/splash generate-native "$MODEL" 1 2 --trace > /tmp/nano.f32
+uv run --python 3.13 --with torch --with numpy --with safetensors \
+  dev/nemochonk_reference.py --model "$MODEL" --tokens 1 1000 1234 \
+  --replay-trace /tmp/nano.f32
+```
+
+On an M5 Max with 128 GiB, the examples above gave the following single-run
+measurements. The first-token clock starts inside the native process. The
+decode count excludes the first token and includes reasoning and EOS when
+present. Metal memory increases as new experts are selected.
+
+| Input | Prompt tokens | First token | Decode steps | Tokens/s | Metal GiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Russian chat | 24 | 12.93 s | 56 | 3.53 | 22.32 |
+| English completion | 6 | 5.74 s | 11 | 2.91 | 14.08 |
+
+Native and CPU reference top-1 matched at all positions for `1 1000 1234`
+and the English completion prompt, and at 23 of 24 positions for the Russian
+prompt. At position 5 the two leading reference scores differed by 0.017.
+Across the Russian prompt the median cosine similarity of the logits was
+0.9992 and the minimum was 0.9336. Replaying all 72 sublayers on identical
+inputs gave a minimum residual cosine of 0.99993. The CPU reference uses
+the published model equations and rounding points. CUDA kernels were not
+run on this Mac.
+
 ## Upstream model loading
 
 A target is identified by its own configuration: an MLX `config.json`, or the

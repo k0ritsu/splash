@@ -2,6 +2,7 @@
 #include "LegacyWeightCache.hpp"
 #include "StderrLine.hpp"
 #include "Supervision.hpp"
+#include "TextGeneration.hpp"
 #include "engine/FdTransport.hpp"
 #include "engine/Bootstrap.hpp"
 #include "engine/Json.hpp"
@@ -19,10 +20,12 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <iostream>
 #include <limits.h>
 #include <memory>
 #include <optional>
@@ -161,6 +164,7 @@ void printUsage(std::string_view executable) {
   writeStderrLine("       " + command + " model-check mlx-affine none|safetensors CONFIG [SHARDS] [DRAFT_CONFIG]");
   writeStderrLine("       " + command + " model-check gguf none|gguf CONFIG GGUF_HEADERS [DRAFT_CONFIG]");
   writeStderrLine("       " + command + " vision-check mlx-affine|gguf safetensors|gguf CONFIG ROOT [headers]");
+  writeStderrLine("       " + command + " generate-native DIRECTORY LIMIT EOS [--trace]");
   writeStderrLine("       " + command + " device-check");
   writeStderrLine("       " + command + " families");
 }
@@ -517,6 +521,36 @@ int printFamilies(int argc) {
   return 0;
 }
 
+int generateText(int argc, char **argv, const std::string &library) {
+  const bool trace = argc == 6 && std::string_view(argv[5]) == "--trace";
+  if (argc != 5 && !trace)
+    throw engine::UsageError("generate-native takes DIRECTORY LIMIT EOS [--trace] and token IDs on stdin");
+  auto number = [](std::string_view text) {
+    int value;
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) throw std::invalid_argument("invalid integer");
+    return value;
+  };
+  const int limit = number(argv[3]), eos = number(argv[4]);
+  std::vector<int> prompt;
+  for (std::string word; std::cin >> word;) {
+    if (prompt.size() >= 2048) throw std::invalid_argument("too many prompt tokens");
+    prompt.push_back(number(word));
+  }
+  model::ObserveRow observe;
+  if (trace) {
+    if (limit != 1) throw engine::UsageError("--trace requires LIMIT 1");
+    observe = [](std::span<const float> row) {
+      std::cout.write(reinterpret_cast<const char *>(row.data()), row.size_bytes());
+    };
+  }
+  model::generateTextSequence(argv[2], library, prompt, limit, eos, [trace](int token) {
+    if (!trace) std::cout << token << std::endl;
+  }, observe);
+  return 0;
+}
+
 } // namespace
 } // namespace splash
 
@@ -524,6 +558,8 @@ int main(int argc, char **argv) {
   @autoreleasepool {
     try {
       const std::string_view command = argc > 1 ? argv[1] : "";
+      if (command == "generate-native")
+        return splash::generateText(argc, argv, (splash::executablePath().parent_path() / "splash.metallib").string());
       if (command == "device-check")
         return splash::checkDevice(argc);
       if (command == "model-check")

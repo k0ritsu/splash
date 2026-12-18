@@ -8,6 +8,7 @@ import fcntl
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -823,6 +824,19 @@ def parse_args(argv=None):
     )
     parser.add_argument("--version", action="version", version=_version())
     commands = parser.add_subparsers(dest="command", required=True)
+    generate = commands.add_parser(
+        "generate",
+        help="generate one text response with a local NemoChonk Nano Preview checkpoint",
+    )
+    generate.add_argument("--model-dir", type=_local_path, required=True)
+    generate.add_argument("--prompt", required=True)
+    generate.add_argument("--max-tokens", type=int, default=128)
+    generate.add_argument(
+        "--raw", action="store_true", help="complete plain text instead of a chat turn"
+    )
+    generate.add_argument(
+        "--reasoning-effort", choices=("low", "high", "max"), default="low"
+    )
     server = commands.add_parser(
         "serve",
         help="run the local server; Ctrl+C stops it",
@@ -924,6 +938,12 @@ def parse_args(argv=None):
             client_args = client_args[1:]
     else:
         args = parser.parse_args(argv)
+    if args.command == "generate":
+        if client_args or not 1 <= args.max_tokens < 2048:
+            parser.error(
+                "generate expects 1 to 2047 new tokens and no client arguments"
+            )
+        return args
     # An explicit --port wins; SPLASH_PORT is read only without one.
     args.explicit_port = args.port is not None
     if not args.explicit_port:
@@ -986,6 +1006,40 @@ def _serve_port(argv):
         return None
 
 
+def generate_text(args):
+    directory = Path(args.model_dir)
+    if not all((directory / f).is_file() for f in ("params.json", "tekken.json")):
+        raise LauncherError(
+            "expected a local NemoChonk Nano Preview directory with params.json and tekken.json"
+        )
+    # Keep the preview tokenizer and its dependencies out of the server environment.
+    uv = shutil.which("uv")
+    if not uv:
+        raise LauncherError(
+            "splash generate requires uv for the optional mistral-common tokenizer"
+        )
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_runtime()
+    command = [
+        uv,
+        "run",
+        "--script",
+        str(ROOT / "server/nemochonk_tokenizer.py"),
+        "--model",
+        str(directory),
+        "generate",
+        "--engine",
+        str(paths.BINARY),
+        "--max-tokens",
+        str(args.max_tokens),
+        "--reasoning-effort",
+        args.reasoning_effort,
+    ]
+    if args.raw:
+        command.append("--raw")
+    return subprocess.run(command, input=args.prompt, text=True).returncode
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -997,6 +1051,8 @@ def main(argv=None):
             )
         raise
     try:
+        if args.command == "generate":
+            return generate_text(args)
         return serve(args) if args.command == "serve" else coding_client(args)
     except LauncherError as error:
         if not error.said:

@@ -1,0 +1,385 @@
+#include "TextGeneration.hpp"
+
+#include "AwakeClock.hpp"
+#include "model/Bfloat16.hpp"
+#include "model/GgufPreparation.hpp"
+#include "model/SafetensorsCheckpoint.hpp"
+#include "ops/Linear.hpp"
+
+#import <Foundation/Foundation.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <cstdio>
+#include <numeric>
+#include <unordered_map>
+
+namespace splash::model {
+namespace {
+
+using Row = std::vector<float>;
+using View = std::span<const float>;
+constexpr int width = 3072, vocab = 262144, context = 2048;
+constexpr std::string_view pattern = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-";
+
+void checkConfig(const std::filesystem::path &directory) {
+  NSData *data = [NSData dataWithContentsOfFile:@((directory / "params.json").c_str())];
+  NSDictionary *p = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+  const auto matches = [](id object, NSDictionary *expected) {
+    if (![object isKindOfClass:NSDictionary.class]) return false;
+    for (NSString *key in expected)
+      if (![object[key] isEqual:expected[key]]) return false;
+    return true;
+  };
+  if (!matches(p, @{@"dim": @(width), @"vocab_size": @(vocab), @"hybrid_layer_pattern": @(pattern.data()),
+                    @"nope": @"nope", @"norm_eps": @(1e-5), @"n_heads": @16, @"n_kv_heads": @1, @"head_dim": @256,
+                    @"ffn_type": @"squared_relu", @"squared_relu_tanh_clamp_scale": @16}) ||
+      !matches(p[@"dsa"], @{@"topk": @(context), @"fp8_kv_cache": @YES}) ||
+      !matches(p[@"moe"], @{@"num_experts": @512, @"num_experts_per_tok": @10, @"routed_scale": @3.16,
+                            @"expert_latent_dim": @768, @"expert_latent_rms_norm": @YES, @"shortcut_moe_pos1": @YES,
+                            @"use_load_balancing_bias": @YES, @"router_bias_space": @"score",
+                            @"renorm_strategy": @"NORMALIZED_SIGMOID"}) ||
+      !matches(p[@"gdp"], @{@"n_qk_heads": @24, @"n_v_heads": @24, @"qk_head_dim": @128, @"v_head_dim": @64,
+                            @"conv_kernel_size": @4, @"output_gate": @"mamba2", @"num_householder": @3}) ||
+      !matches(p[@"gdp"][@"decay"], @{@"activation": @"softplus", @"lower_bound": NSNull.null}) ||
+      ![p[@"residual"] isKindOfClass:NSDictionary.class] ||
+      !matches(p[@"residual"][@"wide_residual"], @{@"num_residuals": @3, @"wide_embedding": @NO}) ||
+      !matches(p[@"residual"][@"wide_residual"][@"retention"], @{@"max_forget": @0.1}))
+    throw std::invalid_argument("expected the NemoChonk Nano Preview params.json");
+}
+
+float bf(float x) { return widenBfloat16(roundBfloat16(x)); }
+float sigmoid(float x) { return 1.f / (1.f + std::exp(-x)); }
+
+// E4M3FN has three fraction bits, with spacing 2^-9 below the first normal.
+// Scales are powers of two, so the round trip is exact in BF16.
+float e4m3(float x, float scale) {
+  const float a = std::min(std::abs(x) / scale, 448.f);
+  const float step = std::ldexp(1.f, std::ilogb(std::max(a, 0x1p-6f)) - 3);
+  return std::copysign(std::nearbyint(a / step) * step * scale, x);
+}
+
+void quantize(std::span<float> x, size_t block = 32) {
+  for (size_t i = 0; i < x.size(); i += block) {
+    auto values = x.subspan(i, block);
+    float peak = 0;
+    for (float v : values) peak = std::max(peak, std::abs(v));
+    if (!peak) continue;
+    const float scale = std::exp2(std::ceil(std::log2(peak / 448.f)));
+    for (float &v : values) v = e4m3(v, scale);
+  }
+}
+
+float dot(View a, View b) { return std::inner_product(a.begin(), a.end(), b.begin(), 0.f); }
+
+void norm(std::span<float> x, View weight) {
+  const float inv = 1.f / std::sqrt(dot(x, x) / x.size() + 1e-5f);
+  for (size_t i = 0; i < x.size(); ++i) x[i] = bf(x[i] * inv * weight[i]);
+}
+
+struct State {
+  Row q, k, v, recurrent;
+  std::vector<Row> keys, values;
+};
+
+// Reuse Splash's native row readers and float projections. Expert matrices
+// stay packed and are materialized only on their first selection.
+class Nano {
+  metal::MetalBackend gpu;
+  SafetensorsCheckpoint checkpoint;
+  metal::MetalBuffer input, output;
+  std::unordered_map<std::string, ops::QuantizedSegment> matrices;
+  std::unordered_map<std::string, Row> vectors;
+  std::array<State, pattern.size()> states;
+
+  const SourceTensor &tensor(const std::string &name, std::string_view type, std::vector<uint64_t> shape) {
+    const auto &t = checkpoint.require(name);
+    if (t.dtype != type || t.shape != shape) throw std::invalid_argument("unexpected tensor: " + name);
+    return t;
+  }
+
+  const Row &weights(const std::string &name, uint32_t n, uint32_t taps = 1) {
+    if (auto it = vectors.find(name); it != vectors.end()) return it->second;
+    Row values(n * taps);
+    std::vector<uint64_t> shape{n};
+    if (taps > 1) shape.push_back(taps);
+    if (name.ends_with("router_biases")) {
+      tensor(name, "F32", shape).read(0, {reinterpret_cast<uint8_t *>(values.data()), n * sizeof(float)});
+    } else {
+      std::vector<uint16_t> bits(values.size());
+      tensor(name, "BF16", shape).read(0, {reinterpret_cast<uint8_t *>(bits.data()), bits.size() * 2});
+      std::ranges::transform(bits, values.begin(), widenBfloat16);
+    }
+    return vectors.emplace(name, std::move(values)).first->second;
+  }
+
+  ops::QuantizedSegment load(const std::string &name, uint32_t n, uint32_t k, bool expert, bool scaled) {
+    const auto format = expert ? GGUF_FMT_MXFP4 : GGUF_FMT_BF16;
+    const auto stride = ops::QuantizedSegment::rowBytes(format, k);
+    auto buffer = gpu.allocateBuffer(n * stride, metal::BufferStorage::Shared, name);
+    auto *bytes = static_cast<uint8_t *>(buffer.contents());
+    if (expert) {
+      gguf::TensorRows rows{name, kQuantFormats[format].ggml_type, 0, n, stride};
+      rows.safetensors.codes = &tensor(name + ".weight", "U8", {n, k / 2});
+      rows.safetensors.scales = &tensor(name + ".weight_scale", "U8", {n, k / 32});
+      readRepackRows({format, n, k, 0, 0, 0, {rows}}, 0, n, bytes);
+    } else {
+      tensor(name + ".weight", "BF16", {n, k}).read(0, {bytes, n * stride});
+      if (scaled) {
+        const auto &t = tensor(name + ".qscale_weight", "F32", {n, k / 32});
+        Row scales(t.bytes / sizeof(float));
+        t.read(0, {reinterpret_cast<uint8_t *>(scales.data()), t.bytes});
+        auto *w = reinterpret_cast<uint16_t *>(bytes);
+        for (float s : scales) {
+          if (!(s > 0) || !std::isfinite(s) || (std::bit_cast<uint32_t>(s) & 0x7fffff)) throw std::invalid_argument("invalid MXFP8 scale: " + name);
+          for (int j = 0; j < 32; ++j, ++w) *w = roundBfloat16(e4m3(widenBfloat16(*w), s));
+        }
+      }
+    }
+    return ops::QuantizedSegment::rows(format, n, k, std::move(buffer));
+  }
+
+  enum class Mode { BF16, MXFP8, Expert, Float };
+  Row linear(const std::string &name, Row x, uint32_t n, Mode mode = Mode::BF16) {
+    auto it = matrices.find(name);
+    if (it == matrices.end())
+      it = matrices.emplace(name, load(name, n, x.size(), mode == Mode::Expert, mode == Mode::MXFP8)).first;
+    if (mode == Mode::Expert || mode == Mode::MXFP8) quantize(x);
+    std::ranges::transform(x, static_cast<uint16_t *>(input.contents()), roundBfloat16);
+    metal::CommandGraph graph;
+    ops::addGgufFloat(graph, input, it->second, output, 1, n, 0, ops::FloatOutput::Float32, ops::FloatTile::Simdgroup);
+    (void)gpu.submitCommandAsync(graph.dispatches()).wait();
+    auto *y = static_cast<float *>(output.contents());
+    Row result(y, y + n);
+    if (mode != Mode::Float) std::ranges::transform(result, result.begin(), bf);
+    return result;
+  }
+
+  Row read(View streams, const std::string &reader, const std::string &normalizer) {
+    Row x(width);
+    const auto &logits = weights(reader + ".read_logit", 3);
+    for (int s = 0; s < 3; ++s) {
+      const float mix = bf(sigmoid(logits[s]));
+      for (int j = 0; j < width; ++j) x[j] += streams[s * width + j] * mix;
+    }
+    std::ranges::transform(x, x.begin(), bf);
+    norm(x, weights(normalizer + ".weight", width));
+    return x;
+  }
+
+  void write(Row &streams, View update, const std::string &writer) {
+    const auto &gain = weights(writer + ".write_logit", 3);
+    const auto &forget = weights(writer + ".discount.retention_logit", 3);
+    for (int s = 0; s < 3; ++s) {
+      const float retention = 1.f - .1f * sigmoid(-forget[s]), factor = 2.f * sigmoid(gain[s]);
+      for (int j = 0; j < width; ++j) {
+        float &v = streams[s * width + j];
+        v = bf(std::fma(update[j], factor, v * retention));
+      }
+    }
+  }
+
+  Row conv(const std::string &name, Row x, Row &history) {
+    const auto &w = weights(name + "_conv1d.weight", x.size(), 4);
+    history.resize(3 * x.size());
+    for (size_t i = 0; i < x.size(); ++i) {
+      float *h = history.data() + 3 * i;
+      const float *f = w.data() + 4 * i;
+      const float y = h[0] * f[0] + h[1] * f[1] + h[2] * f[2] + x[i] * f[3];
+      h[0] = h[1];
+      h[1] = h[2];
+      h[2] = x[i];
+      x[i] = bf(y * sigmoid(y));
+    }
+    return x;
+  }
+
+  Row gdp(const std::string &p, const Row &x, State &state) {
+    constexpr int heads = 24, dk = 128, dv = 64, steps = 3;
+    auto q = conv(p + "q", linear(p + "wq", x, heads * dk), state.q);
+    auto k = conv(p + "k", linear(p + "wk", x, heads * steps * dk), state.k);
+    auto v = conv(p + "v", linear(p + "wv", x, heads * steps * dv), state.v);
+    auto beta = linear(p + "w_beta", x, heads * steps);
+    auto dt = linear(p + "w_decay", x, heads);
+    auto gate = linear(p + "wo_gate", x, heads * dv);
+    const auto &bias = weights(p + "decay.dt_bias", heads);
+    const auto &a = weights(p + "decay.A_log", heads);
+    const auto &scale = weights(p + "o_norm.weight", heads * dv);
+    state.recurrent.resize(heads * dv * dk);
+    for (int h = 0; h < heads; ++h) {
+      const float t = dt[h] + bias[h];
+      const float decay = std::exp(-std::exp(a[h]) * (t > 20 ? t : std::log1p(std::exp(t))));
+      auto matrix = std::span(state.recurrent).subspan(h * dk * dv, dk * dv);
+      for (float &z : matrix) z *= decay;
+      // Only the first update decays the state. The query reads after all three.
+      for (int step = h * steps; step < (h + 1) * steps; ++step) {
+        auto key = std::span(k).subspan(step * dk, dk);
+        const float inv = 1.f / std::sqrt(dot(key, key) + 1e-6f);
+        for (float &z : key) z *= inv;
+        const float strength = sigmoid(beta[step]);
+        for (int j = 0; j < dv; ++j) {
+          auto row = matrix.subspan(j * dk, dk);
+          const float delta = strength * (v[step * dv + j] - dot(row, key));
+          for (int i = 0; i < dk; ++i) row[i] += delta * key[i];
+        }
+      }
+      auto query = View(q).subspan(h * dk, dk);
+      const float inv = 1.f / std::sqrt((dot(query, query) + 1e-6f) * dk);
+      auto y = std::span(gate).subspan(h * dv, dv);
+      for (int j = 0; j < dv; ++j)
+        y[j] = bf(dot(matrix.subspan(j * dk, dk), query) * inv) * (y[j] * sigmoid(y[j]));
+      norm(y, View(scale).subspan(h * dv, dv));
+    }
+    return linear(p + "wo", gate, width);
+  }
+
+  Row attention(const std::string &p, const Row &x, State &state) {
+    constexpr int heads = 16, dim = 256;
+    auto q = linear(p + "wq", x, heads * dim, Mode::MXFP8);
+    state.keys.push_back(linear(p + "wk", x, dim, Mode::MXFP8));
+    state.values.push_back(linear(p + "wv", x, dim, Mode::MXFP8));
+    quantize(state.keys.back(), 128);
+    quantize(state.values.back(), 128);
+    // NoPE. Within DSA top-k every causal position is visible.
+    Row scores(state.keys.size()), y(heads * dim);
+    for (int h = 0; h < heads; ++h) {
+      auto query = View(q).subspan(h * dim, dim);
+      for (size_t t = 0; t < scores.size(); ++t) scores[t] = dot(query, state.keys[t]) / std::sqrt(float(dim));
+      auto out = std::span(y).subspan(h * dim, dim);
+      float maximum = -std::numeric_limits<float>::infinity(), total = 0;
+      // The reference accumulates 64 keys at a time. Only the numerator
+      // rounds the unnormalized probabilities to BF16 before the V product.
+      for (size_t first = 0; first < scores.size(); first += 64) {
+        auto tile = View(scores).subspan(first, std::min<size_t>(64, scores.size() - first));
+        const float next = std::max(maximum, std::ranges::max(tile));
+        const float rescale = std::exp(maximum - next);
+        maximum = next;
+        total *= rescale;
+        for (float &z : out) z *= rescale;
+        for (size_t t = 0; t < tile.size(); ++t) {
+          const float prob = std::exp(tile[t] - maximum);
+          total += prob;
+          const float rounded = bf(prob);
+          for (int j = 0; j < dim; ++j) out[j] += rounded * state.values[first + t][j];
+        }
+      }
+      for (float &z : out) z = bf(z / total);
+    }
+    return linear(p + "wo", y, width, Mode::MXFP8);
+  }
+
+  Row ffn(const std::string &p, const Row &x, int hidden, Mode mode) {
+    auto y = linear(p + ".w1", x, hidden, mode);
+    for (float &z : y) {
+      float a = 16.f * std::tanh(std::max(z, 0.f) / 16.f);
+      if (mode == Mode::Expert) a = bf(a);
+      z = bf(a * a);
+    }
+    return linear(p + ".w2", y, x.size(), mode);
+  }
+
+  Row moe(const std::string &p, const Row &x, const Row &shortcut) {
+    auto scores = linear(p + "gate", shortcut, 512, Mode::Float);
+    std::ranges::transform(scores, scores.begin(), sigmoid);
+    const auto &bias = weights(p + "router_biases", 512);
+    std::array<int, 512> ids;
+    std::iota(ids.begin(), ids.end(), 0);
+    std::partial_sort(ids.begin(), ids.begin() + 10, ids.end(), [&](int a, int b) {
+      const auto left = scores[a] + bias[a], right = scores[b] + bias[b];
+      return left == right ? a < b : left > right;
+    });
+    // Bias selects experts but does not enter their normalized weights.
+    float total = 0;
+    for (int i = 0; i < 10; ++i) total += scores[ids[i]];
+    auto latent = linear(p + "routed_expert_down_proj", shortcut, 768);
+    Row sum(768);
+    for (int i = 0; i < 10; ++i) {
+      const int id = ids[i];
+      auto y = ffn(p + "experts." + std::to_string(id), latent, 4096, Mode::Expert);
+      const float factor = scores[id] / total * 3.16f;
+      for (int j = 0; j < 768; ++j) sum[j] += factor * y[j];
+    }
+    std::ranges::transform(sum, sum.begin(), bf);
+    norm(sum, weights(p + "routed_expert_norm.weight", 768));
+    auto routed = linear(p + "routed_expert_up_proj", sum, width);
+    auto shared = ffn(p + "shared_experts", x, 4096, Mode::MXFP8);
+    for (int j = 0; j < width; ++j) routed[j] += shared[j];
+    return routed;
+  }
+
+public:
+  Nano(const std::filesystem::path &directory, const std::filesystem::path &library)
+      : gpu(library.string()), checkpoint(directory),
+        input(gpu.allocateBuffer(12288 * 2, metal::BufferStorage::Shared, "activation")),
+        output(gpu.allocateBuffer(vocab * 4, metal::BufferStorage::Shared, "projection")) {}
+
+  int step(int token, bool predict, const ObserveRow &observe) {
+    std::array<uint16_t, width> embedding;
+    tensor("tok_embeddings.weight", "BF16", {vocab, width})
+        .read(token * sizeof(embedding), {reinterpret_cast<uint8_t *>(embedding.data()), sizeof(embedding)});
+    Row streams(3 * width), shortcut;
+    for (int s = 0; s < 3; ++s) std::ranges::transform(embedding, streams.begin() + s * width, widenBfloat16);
+    for (size_t i = 0; i < pattern.size(); ++i) {
+      const char kind = pattern[i];
+      const bool mixer = kind == 'M' || kind == '*';
+      const std::string p = "layers." + std::to_string(kind == 'E' ? i - 1 : i) + ".";
+      const auto branch = p + (mixer ? "attention" : "ffn");
+      auto x = read(streams, branch + "_connection.reader", branch + "_norm");
+      // The routed branch reads before the mixer, the shared branch after.
+      if (mixer && pattern[i + 1] == 'E')
+        shortcut = read(streams, p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm");
+      Row update;
+      switch (kind) {
+      case 'M': update = gdp(p + "attention.", x, states[i]); break;
+      case '*': update = attention(p + "attention.", x, states[i]); break;
+      case '-': update = ffn(p + "ffn.ffn", x, 12288, Mode::MXFP8); break;
+      case 'E': update = moe(p, x, shortcut); break;
+      }
+      write(streams, update, branch + "_connection.writer");
+      if (observe) observe(streams);
+    }
+    checkpoint.checkUnchanged();
+    if (!predict && !observe) return -1;
+    auto x = read(streams, "wide_residual_readout", "norm");
+    auto logits = linear("output", x, vocab, Mode::Float);
+    if (!std::ranges::all_of(logits, [](float v) { return std::isfinite(v); }))
+      throw std::runtime_error("non-finite output logits");
+    if (observe) {
+      observe(x);
+      observe(logits);
+    }
+    return std::ranges::max_element(logits) - logits.begin();
+  }
+
+  double allocatedGiB() const { return gpu.memoryStats().allocatedBytes / double(1ULL << 30); }
+};
+
+} // namespace
+
+void generateTextSequence(const std::filesystem::path &directory, const std::filesystem::path &library,
+                          std::span<const int> prompt, int limit, int eos, const std::function<void(int)> &emit,
+                          const ObserveRow &observe) {
+  if (prompt.empty() || limit <= 0 || prompt.size() + limit > context || eos < 0 || eos >= vocab ||
+      std::ranges::any_of(prompt, [](int t) { return t < 0 || t >= vocab; }))
+    throw std::invalid_argument("expected valid token IDs and at most 2048 tokens including generation");
+  checkConfig(directory);
+  const auto start = AwakeClock::now();
+  Nano model(directory, library);
+  int next = -1;
+  for (size_t i = 0; i < prompt.size(); ++i) next = model.step(prompt[i], i + 1 == prompt.size(), observe);
+  const auto first = AwakeClock::now();
+  emit(next);
+  int count = 1;
+  while (count < limit && next != eos) {
+    next = model.step(next, true, {});
+    emit(next);
+    ++count;
+  }
+  const double decode = millisecondsSince(first) / 1000;
+  std::fprintf(stderr, "prompt %zu tokens, first token %.3f s incl. load, decode %d tokens in %.3f s, Metal %.2f GiB\n",
+               prompt.size(), std::chrono::duration<double>(first - start).count(), count - 1, decode, model.allocatedGiB());
+}
+
+} // namespace splash::model
