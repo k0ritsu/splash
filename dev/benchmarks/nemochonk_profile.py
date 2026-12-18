@@ -1,0 +1,54 @@
+"""Measure resident Nano prefill and decode separately on a real checkpoint."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import statistics
+import subprocess
+
+
+def measure(binary, model, length):
+    # Keep the prompt prefix fixed across lengths, including the original six IDs.
+    prompt = [1] + ([2599, 9056, 1398, 10188, 1460] * length)[: length - 1]
+    result = subprocess.run(
+        [binary, "generate-native", model, "33", "262143"],
+        input=" ".join(map(str, prompt)),
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, SPLASH_NANO_PROFILE="1", SPLASH_NANO_RESIDENT="1"),
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+    phases = re.search(r"resident setup=([\d.]+) prefill=([\d.]+)", result.stderr)
+    decode = re.search(r"decode 32 tokens in ([\d.]+) s", result.stderr)
+    steps = [
+        dict(field.split("=") for field in line.split()[1:])
+        for line in result.stderr.splitlines()
+        if line.startswith("nano ")
+    ]
+    if not phases or not decode or len(steps) != length + 32:
+        raise RuntimeError("Incomplete run or early EOS")
+    if any(int(s["commands"]) != 1 or float(s["MiB"]) for s in steps):
+        raise RuntimeError("Expected one submission and no weight loads per step")
+    setup, prefill = map(float, phases.groups())
+    seconds = float(decode[1])
+    gpu = statistics.mean(float(s["gpu"]) for s in steps[length:])
+    print(
+        f"{length},{setup:.6f},{prefill:.6f},{length/prefill:.2f},"
+        f"{seconds:.3f},{32/seconds:.2f},{gpu:.3f},{32*gpu/seconds/10:.2f}",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("--binary", type=Path, default=Path("build/splash"))
+    parser.add_argument("--lengths", type=int, nargs="+", default=[6, 32, 128, 512, 1024, 2015])
+    args = parser.parse_args()
+    if any(n < 1 or n > 2015 for n in args.lengths):
+        parser.error("Use 1 to 2015 prompt tokens to leave room for 33 outputs")
+    print("tokens,setup_s,prefill_s,prefill_tps,decode_s,decode_tps,decode_gpu_ms,decode_gpu_pct")
+    for n in args.lengths:
+        measure(args.binary, args.model, n)

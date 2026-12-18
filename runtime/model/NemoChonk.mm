@@ -712,7 +712,6 @@ class Nano {
   }
 
   int gpuStep(int token, bool predict, const ObserveRow &observe) {
-    if (!body) buildGraph(bool(observe));
     // Only the two input scalars change between submissions. The previous
     // wait covers both the graph scratch and every position-dependent cache.
     auto *args = static_cast<uint32_t *>(position.contents());
@@ -754,6 +753,13 @@ public:
 
   ~Nano() {
     if (reads) readers.stop(*reads);
+  }
+
+  bool prepareResident(bool observe) {
+    if (banks.empty()) return false;
+    buildGraph(observe);
+    gpu.preparePipelines(decode.dispatches());
+    return true;
   }
 
   int step(int token, bool predict, const ObserveRow &observe) {
@@ -828,9 +834,15 @@ void generateTextSequence(const std::filesystem::path &directory, const std::fil
   checkConfig(directory);
   const auto start = AwakeClock::now();
   Nano model(directory, library);
+  const bool resident = model.prepareResident(bool(observe));
+  const auto prepared = AwakeClock::now();
   int next = -1;
   for (size_t i = 0; i < prompt.size(); ++i) next = model.step(prompt[i], i + 1 == prompt.size(), observe);
   const auto first = AwakeClock::now();
+  if (resident && std::getenv("SPLASH_NANO_PROFILE"))
+    std::fprintf(stderr, "resident setup=%.6f prefill=%.6f tokens=%zu\n",
+                 std::chrono::duration<double>(prepared - start).count(),
+                 std::chrono::duration<double>(first - prepared).count(), prompt.size());
   emit(next);
   int count = 1;
   while (count < limit && next != eos) {
