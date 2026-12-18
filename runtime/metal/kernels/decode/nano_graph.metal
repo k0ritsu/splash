@@ -181,6 +181,28 @@ kernel void nano_conv(device float *x, device float4 *history, device const floa
   }
 }
 
+// Each SIMD group owns a contiguous eighth of the window. Read the
+// three preceding samples before any group overwrites them in place.
+kernel void nano_conv_window(device float *x, device float4 *history, device const float4 *weights,
+                             device const float2 *table, device const uint *position,
+                             uint tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]],
+                             uint sg [[simdgroup_index_in_threadgroup]]) {
+  const uint i = tile * 32 + lane, rows = position[1];
+  const uint start = rows * sg / 8, end = rows * (sg + 1) / 8;
+  const uint stride = nano_layout::projection;
+  x += i + start * stride;
+  float4 h = sg ? float4(0.f, bf(*(x - 3 * stride)), bf(*(x - 2 * stride)), bf(*(x - stride))) : history[i];
+  const float4 w = weights[i];
+  threadgroup_barrier(mem_flags::mem_device);
+  for (uint row = start; row < end; ++row) {
+    h = float4(h.yzw, bf(*x));
+    const float y = h.x * w.x + h.y * w.y + h.z * w.z + h.w * w.w;
+    *x = bf(y * logistic(y, table));
+    x += stride;
+  }
+  if (sg == 7) history[i] = h;
+}
+
 // Mixer layout in floats: Q, three K, three V, beta, dt, gate.
 kernel void nano_gdp_prepare(device float *x, device float *params, device const float *decays,
                              device const float2 *table, uint3 tid [[thread_position_in_grid]]) {
