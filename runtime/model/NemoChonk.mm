@@ -155,6 +155,9 @@ class Nano {
     const size_t codes = size_t{n} * k / 2;
     tensor(name + ".weight", "U8", {n, k / 2}).read(0, {bytes, codes});
     tensor(name + ".weight_scale", "U8", {n, k / 32}).read(0, {bytes + codes, codes / 16});
+    if (adaptive && std::any_of(bytes + codes, bytes + codes + codes / 16,
+                                [](uint8_t e) { return e < 2 || e > 252; }))
+      throw std::invalid_argument("unsupported Adaptive MXFP4 scale: " + name);
   }
 
   metal::MetalBuffer ids, factors, expertInput, expertOutput, expTable;
@@ -254,7 +257,7 @@ class Nano {
       auto *w = reinterpret_cast<uint16_t *>(bytes);
       metal::MetalBuffer packed;
       uint8_t *codes = nullptr;
-      if (!banks.empty()) {
+      if (!banks.empty() && !adaptive) {
         packed = gpu.allocateBuffer(scales.size() * 33, metal::BufferStorage::Shared, name);
         codes = static_cast<uint8_t *>(packed.contents());
       }
@@ -265,10 +268,12 @@ class Nano {
           const float s = scales[block];
           if (!(s > 0) || !std::isfinite(s) || (std::bit_cast<uint32_t>(s) & 0x7fffff))
             throw std::invalid_argument("invalid MXFP8 scale: " + name);
-          if (codes) {
+          if (codes || adaptive) {
             const auto exponent = std::bit_cast<uint32_t>(s) >> 23;
             if (exponent < 10 || exponent >= 247) throw std::invalid_argument("unsupported MXFP8 scale: " + name);
-            codes[scales.size() * 32 + block] = exponent;
+          }
+          if (codes) {
+            codes[scales.size() * 32 + block] = std::bit_cast<uint32_t>(s) >> 23;
             for (size_t j = block * 32; j < (block + 1) * 32; ++j) {
               const float q = e4m3(widenBfloat16(w[j]), s);
               // E4M3 scaled by 2^-8 embeds exactly in binary16, including
@@ -336,6 +341,12 @@ class Nano {
   // independent of the activation stride used for an eight-row tile.
   void gpuProject(uint32_t k, const std::string &name, uint32_t n, Mode mode, uint32_t offset = 0) {
     const auto &w = matrix(name, n, k, mode);
+    // The router and vocabulary consume FP32. Every other projection
+    // feeds a BF16 conversion, including the input to block activation.
+    if (adaptive && mode != Mode::Float && !name.ends_with(".gate")) {
+      decode.add("nano_adaptive_dense", {input, w, projectionRows(offset, n)}, k, {n / 4, 1, 1}, {128, 1, 1});
+      return;
+    }
     decode.add(mode == Mode::MXFP8 ? "nano_gemv_mxfp8" : "nano_gemv_bf16",
                {input, w, projectionRows(offset, n)}, k, {n / 8, 1, 1}, {256, 1, 1});
   }
@@ -556,11 +567,11 @@ class Nano {
     graph.add("nano_route", {output, constant(p + "router_biases", 512), ids, factors, expTable},
               {1, 1, 1}, {32, 1, 1});
     graph.add("nano_latent", {projectionRows(512, 768), expertInput, ids}, {3, 1, 1});
-    graph.add("nano_bank", {expertInput, banks.at(p + "experts.w1"), expertOutput, ids}, 768u,
-              {128, 10, 1}, {128, 1, 1});
+    graph.add(adaptive ? "nano_adaptive_bank" : "nano_bank", {expertInput, banks.at(p + "experts.w1"), expertOutput, ids}, 768u,
+              {adaptive ? 1024u : 128u, 10, 1}, {128, 1, 1});
     ops::addNanoActivation(graph, expertOutput, expertInput, 40960, true);
-    graph.add("nano_bank", {expertInput, banks.at(p + "experts.w2"), expertOutput, ids}, 4096u,
-              {96, 10, 1}, {256, 1, 1});
+    graph.add(adaptive ? "nano_adaptive_bank" : "nano_bank", {expertInput, banks.at(p + "experts.w2"), expertOutput, ids}, 4096u,
+              {adaptive ? 192u : 96u, 10, 1}, {adaptive ? 128u : 256u, 1, 1});
   }
 
   Row moe(const std::string &p, const Row &x, Route &route) {
@@ -605,7 +616,7 @@ class Nano {
   Buffer params, scores, groups, indirect;
   uint32_t capacity = 1, window = 1, preparedRows = 0;
   size_t prefillBody = 0;
-  bool useTensor = false, mpp = false, fast = false;
+  bool useTensor = false, mpp = false, fast = false, adaptive = false;
   Buffer position, streams, scratch, trace, winner;
   uint32_t stepIndex = 0;
   size_t body = 0;
@@ -690,7 +701,7 @@ class Nano {
     // attention needs scores only for decode and tails shorter than 32.
     const auto scoreFloats = (fast ? std::min(capacity, 31u) : capacity) * layout::scores;
     scores = scoreFloats <= capacity * layout::activation / 2 ? expertInput : storage(scoreFloats, "attention scores");
-    if (capacity > layout::rows) {
+    if (capacity > layout::rows && !adaptive) {
       const auto slots = mpp ? 2 * nano_grouped::capacity(capacity, 32) : nano_grouped::capacity(capacity, 8);
       groups = storage(slots * sizeof(nano_grouped::Group) / 4, "expert groups");
       indirect = storage(6, "expert grids");
@@ -912,6 +923,14 @@ public:
       : gpu(library.string()), checkpoint(directory) {
     const auto *mode = std::getenv("SPLASH_NANO_RESIDENT");
     const bool resident = mode && std::string_view(mode) == "1";
+    const auto enabled = [](const char *key) {
+      const auto value = std::getenv(key);
+      return value && std::string_view(value) == "1";
+    };
+    adaptive = enabled("SPLASH_NANO_ADAPTIVE");
+    if (adaptive && (!resident || enabled("SPLASH_NANO_FAST") || enabled("SPLASH_NANO_TENSOR") ||
+                     enabled("SPLASH_NANO_MPP")))
+      throw std::invalid_argument("Adaptive requires resident mode without FAST, TENSOR or MPP");
     if (resident) {
       window = context;
       if (const char *v = std::getenv("SPLASH_NANO_WINDOW")) {
@@ -922,10 +941,6 @@ public:
       }
       window = std::min(window, promptRows);
       capacity = (window + 7) / 8 * 8;
-      const auto enabled = [](const char *key) {
-        const auto value = std::getenv(key);
-        return value && std::string_view(value) == "1";
-      };
       fast = enabled("SPLASH_NANO_FAST");
       useTensor = fast || enabled("SPLASH_NANO_TENSOR");
       mpp = fast || enabled("SPLASH_NANO_MPP");

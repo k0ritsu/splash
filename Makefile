@@ -197,6 +197,9 @@ $(BUILD):
 $(METAL_BUILD): | $(BUILD)
 	mkdir -p $@
 
+# The error-free transforms require strict floating-point addition.
+$(METAL_BUILD)/decode/nano_adaptive.air: PROD_METALFLAGS += -fno-fast-math
+
 $(METAL_BUILD)/%.air: runtime/metal/kernels/%.metal $(KERNEL_HEADERS) \
 		| $(METAL_BUILD)
 	@mkdir -p $(dir $@)
