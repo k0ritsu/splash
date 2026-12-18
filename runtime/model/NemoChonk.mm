@@ -798,9 +798,12 @@ class Nano {
                  *static_cast<const uint32_t *>(d.bytes[0].data)) {
         continue;
       } else if (name == "nano_scores" && fast && rows >= 32) {
-        continue;
+        // The score buffer is idle during fused attention. Repack the
+        // visible prefix without changing the persistent FP32 cache.
+        extra.add("nano_pack_kv", {d.buffers[1].buffer, position, scores}, {context, 1, 1}, {128, 1, 1});
+        d = extra.dispatches().back();
       } else if (name == "nano_attention" && fast && rows >= 32) {
-        extra.add("nano_attention_fused", {output, d.buffers[1].buffer, position, input},
+        extra.add("nano_attention_fused", {output, scores, position, input},
                   {2, 1, rows}, {32, 1, 1});
         d = extra.dispatches().back();
       } else if (name == "nano_conv" && fast && rows >= 32) {
