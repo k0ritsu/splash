@@ -10,13 +10,13 @@ using namespace mpp::tensor_ops;
 
 namespace nano_tensor {
 // dims = {prompt rows, outputs, inputs, unused}. All NemoChonk dense
-// projections have K divisible by 128. Each group has two SIMD groups.
-constant constexpr int M = 32, N = 64, K = 128;
+// projections have K divisible by 128. Each group has four SIMD groups.
+constant constexpr int M = 64, N = 64, K = 128;
 using Shape = dextents<int, 2>;
 using Matrix = tensor<device bfloat, Shape, tensor_inline>;
 constant constexpr auto desc =
     matmul2d_descriptor(M, N, K, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
-using Matmul = matmul2d<desc, execution_simdgroups<2>>;
+using Matmul = matmul2d<desc, execution_simdgroups<4>>;
 
 template <class C>
 inline void zero(thread C &c) {
@@ -82,7 +82,7 @@ kernel void nano_tensor_mxfp8(device bfloat *x [[buffer(0)]], device uchar *w [[
   zero(c);
   for (uint k = 0; k < dims.z; k += K) {
 #pragma unroll
-    for (uint i = tid; i < M * K / 4; i += 64) {
+    for (uint i = tid; i < M * K / 4; i += 128) {
       const uint row = m + i / (K / 4), col = k + (i % (K / 4)) * 4;
       stage[i] = row < dims.x ? half4(*reinterpret_cast<device bfloat4 *>(x + row * nano_layout::activation + col))
                               : half4(0);
@@ -100,7 +100,7 @@ kernel void nano_tensor_mxfp8(device bfloat *x [[buffer(0)]], device uchar *w [[
   }
 #else
   // Metal 4.0 has no block-scaled tensors. Expand each weight once for
-  // all 32 rows, with the same E4M3 and UE8M0 conversion as nano_gemv.
+  // all 64 rows, with the same E4M3 and UE8M0 conversion as nano_gemv.
   threadgroup bfloat4 stage[N * K / 4];
   Matrix a(x, Shape{int(dims.z), int(dims.x)}, array<int, 2>{1, nano_layout::activation});
   tensor<threadgroup bfloat, Shape, tensor_inline> b(reinterpret_cast<threadgroup bfloat *>(stage), Shape{K, N});
@@ -108,7 +108,7 @@ kernel void nano_tensor_mxfp8(device bfloat *x [[buffer(0)]], device uchar *w [[
   zero(c);
   for (uint k = 0; k < dims.z; k += K) {
 #pragma unroll
-    for (uint i = tid; i < N * K / 16; i += 64) {
+    for (uint i = tid; i < N * K / 16; i += 128) {
       // Each aligned vector stays within one 32-code scale block.
       const uint col = n + i / (K / 16), offset = col * dims.z + k + (i % (K / 16)) * 16;
       uint4 packed = 0;

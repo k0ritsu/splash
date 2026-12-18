@@ -762,7 +762,7 @@ class Nano {
           const auto k = *static_cast<const uint32_t *>(d.bytes[0].data);
           extra.add(fp8 ? "nano_tensor_mxfp8" : "nano_tensor_bf16",
                     {input, d.buffers[1].buffer, d.buffers[2].buffer},
-                    std::array<uint32_t, 4>{rows, n, k, 0}, {n / 64, (rows + 31) / 32, 1}, {64, 1, 1});
+                    std::array<uint32_t, 4>{rows, n, k, 0}, {n / 64, (rows + 63) / 64, 1}, {128, 1, 1});
           d = extra.dispatches().back();
         } else {
           if (rows >= 32 && n % 64 == 0) {
