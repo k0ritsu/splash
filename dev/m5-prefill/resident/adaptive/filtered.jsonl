@@ -1,0 +1,28 @@
+{"k":12288,"n":64,"rows":4,"trial":0,"wall_us":4248.625,"gpu_us":574.750}
+{"k":12288,"n":64,"rows":4,"trial":1,"wall_us":850.292,"gpu_us":544.208}
+{"k":12288,"n":64,"rows":4,"trial":2,"wall_us":849.083,"gpu_us":553.000}
+{"k":12288,"n":64,"rows":4,"trial":3,"wall_us":812.209,"gpu_us":570.000}
+{"k":12288,"n":64,"rows":4,"trial":4,"wall_us":733.125,"gpu_us":543.375}
+{"k":12288,"n":64,"rows":4,"trial":5,"wall_us":767.791,"gpu_us":541.875}
+{"k":12288,"n":64,"rows":4,"trial":6,"wall_us":806.708,"gpu_us":555.875}
+{"test": "integer", "count": 256, "errors": 0}
+{"k":768,"n":4096,"rows":32,"trial":0,"wall_us":20410.042,"gpu_us":11150.125}
+{"k":768,"n":4096,"rows":32,"trial":1,"wall_us":4725.167,"gpu_us":4459.250}
+{"k":768,"n":4096,"rows":32,"trial":2,"wall_us":3402.958,"gpu_us":3163.417}
+{"k":768,"n":4096,"rows":32,"trial":3,"wall_us":3401.625,"gpu_us":3160.250}
+{"k":768,"n":4096,"rows":32,"trial":4,"wall_us":3423.958,"gpu_us":3161.875}
+{"k":768,"n":4096,"rows":32,"trial":5,"wall_us":3387.000,"gpu_us":3160.708}
+{"k":768,"n":4096,"rows":32,"trial":6,"wall_us":3407.292,"gpu_us":3161.625}
+{"test": "w1", "mode": "adaptive", "count": 1310720, "direct": 0, "via_fp32": 0}
+{"k":4096,"n":768,"rows":1024,"trial":0,"wall_us":53183.708,"gpu_us":44375.250}
+{"k":4096,"n":768,"rows":1024,"trial":1,"wall_us":35032.667,"gpu_us":34778.583}
+{"k":4096,"n":768,"rows":1024,"trial":2,"wall_us":35037.833,"gpu_us":34781.375}
+{"k":4096,"n":768,"rows":1024,"trial":3,"wall_us":35043.375,"gpu_us":34795.750}
+{"k":4096,"n":768,"rows":1024,"trial":4,"wall_us":34998.625,"gpu_us":34788.833}
+{"k":4096,"n":768,"rows":1024,"trial":5,"wall_us":35035.500,"gpu_us":34780.250}
+{"k":4096,"n":768,"rows":1024,"trial":6,"wall_us":35013.792,"gpu_us":34789.125}
+{"test": "w2", "mode": "adaptive", "count": 7864320, "direct": 0, "via_fp32": 44}
+{"test": "w2", "mode": "ordered", "count": 7864320, "direct": 190, "via_fp32": 154}
+{"test": "w2", "mode": "fast", "count": 7864320, "direct": 240, "via_fp32": 214}
+{"test": "w2", "mode": "mlx", "count": 7864320, "direct": 240, "via_fp32": 214}
+{"test": "w2", "mode": "band126", "count": 7864320, "direct": 44, "via_fp32": 0}
