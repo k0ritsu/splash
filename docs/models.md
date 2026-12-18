@@ -46,6 +46,13 @@ On M5, `SPLASH_NANO_FAST=1` opts into TensorOps and parallel GDP reductions.
 This can change logits and generated text. See the [Code measurements and
 precision checks](../dev/m5-prefill/resident/README.md) before enabling it.
 
+With resident weights, `SPLASH_NANO_ADAPTIVE=1` selects a slower precision
+mode for both prefill and decode. It targets direct nearest-even BF16
+rounding of expert and dense projections and the routed sum. The router
+and vocabulary projections retain FP32 outputs. Leave FAST, TENSOR and
+MPP unset. See the [rounding assumptions and measured costs](../dev/m5-prefill/resident/adaptive/README.md).
+Improving individual dots can change routes and does not guarantee closer logits.
+
 ```sh
 SPLASH_NANO_RESIDENT=1 ./splash generate --model-dir "$MODEL" --raw --prompt 'The capital of France is'
 ```
