@@ -216,6 +216,30 @@ class Nano {
     return result(n, 0, mode != Mode::Float);
   }
 
+  // Project one input into disjoint output slices with one host round trip.
+  struct Target {
+    std::string name;
+    uint32_t size;
+    Row &row;
+    bool round = true;
+  };
+
+  void together(const Row &x, Mode mode, std::initializer_list<Target> targets) {
+    auto common = prepare(x, mode);
+    metal::CommandGraph graph(targets.size());
+    uint32_t offset = 0;
+    for (const auto &t : targets) {
+      project(graph, common, t.name, t.size, mode, offset);
+      offset += t.size;
+    }
+    submit(graph, mode, offset);
+    offset = 0;
+    for (const auto &t : targets) {
+      t.row = result(t.size, offset, t.round);
+      offset += t.size;
+    }
+  }
+
   Row read(View streams, const std::string &reader, const std::string &normalizer) {
     Row x(width);
     const auto &logits = weights(reader + ".read_logit", 3);
@@ -257,12 +281,13 @@ class Nano {
 
   Row gdp(const std::string &p, const Row &x, State &state) {
     constexpr int heads = 24, dk = 128, dv = 64, steps = 3;
-    auto q = conv(p + "q", linear(p + "wq", x, heads * dk), state.q);
-    auto k = conv(p + "k", linear(p + "wk", x, heads * steps * dk), state.k);
-    auto v = conv(p + "v", linear(p + "wv", x, heads * steps * dv), state.v);
-    auto beta = linear(p + "w_beta", x, heads * steps);
-    auto dt = linear(p + "w_decay", x, heads);
-    auto gate = linear(p + "wo_gate", x, heads * dv);
+    Row q, k, v, beta, dt, gate;
+    together(x, Mode::BF16, {{p + "wq", heads * dk, q}, {p + "wk", heads * steps * dk, k},
+                             {p + "wv", heads * steps * dv, v}, {p + "w_beta", heads * steps, beta},
+                             {p + "w_decay", heads, dt}, {p + "wo_gate", heads * dv, gate}});
+    q = conv(p + "q", std::move(q), state.q);
+    k = conv(p + "k", std::move(k), state.k);
+    v = conv(p + "v", std::move(v), state.v);
     const auto &bias = weights(p + "decay.dt_bias", heads);
     const auto &a = weights(p + "decay.A_log", heads);
     const auto &scale = weights(p + "o_norm.weight", heads * dv);
@@ -298,9 +323,9 @@ class Nano {
 
   Row attention(const std::string &p, const Row &x, State &state) {
     constexpr int heads = 16, dim = 256;
-    auto q = linear(p + "wq", x, heads * dim, Mode::MXFP8);
-    state.keys.push_back(linear(p + "wk", x, dim, Mode::MXFP8));
-    state.values.push_back(linear(p + "wv", x, dim, Mode::MXFP8));
+    Row q;
+    together(x, Mode::MXFP8, {{p + "wq", heads * dim, q}, {p + "wk", dim, state.keys.emplace_back()},
+                              {p + "wv", dim, state.values.emplace_back()}});
     const auto started = profile.now();
     quantize(state.keys.back(), 128);
     quantize(state.values.back(), 128);
@@ -350,7 +375,8 @@ class Nano {
   }
 
   Row moe(const std::string &p, const Row &x, const Row &shortcut) {
-    auto scores = linear(p + "gate", shortcut, 512, Mode::Float);
+    Row scores, latent;
+    together(shortcut, Mode::BF16, {{p + "gate", 512, scores, false}, {p + "routed_expert_down_proj", 768, latent}});
     std::ranges::transform(scores, scores.begin(), sigmoid);
     const auto &bias = weights(p + "router_biases", 512);
     std::array<int, 512> ids;
@@ -362,7 +388,6 @@ class Nano {
     // Bias selects experts but does not enter their normalized weights.
     float total = 0;
     for (int i = 0; i < 10; ++i) total += scores[ids[i]];
-    auto latent = linear(p + "routed_expert_down_proj", shortcut, 768);
     // All ten experts read the same quantized latent. Keep the two waves
     // independent within each command, then sum in the original routing order.
     std::array<std::string, 10> names;
