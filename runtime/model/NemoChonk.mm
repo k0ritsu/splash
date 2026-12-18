@@ -5,6 +5,7 @@
 #include "model/GgufPreparation.hpp"
 #include "model/SafetensorsCheckpoint.hpp"
 #include "ops/Linear.hpp"
+#include "ops/NanoActivation.hpp"
 
 #import <Foundation/Foundation.h>
 
@@ -89,7 +90,7 @@ struct State {
 struct Profile {
   bool enabled = std::getenv("SPLASH_NANO_PROFILE") != nullptr;
   double start = 0, load = 0, submit = 0, gpu = 0, expertGpu = 0, headGpu = 0;
-  double quant = 0, gdp = 0, attention = 0, activation = 0;
+  double quant = 0, gdp = 0, attention = 0;
   uint64_t loaded = 0;
   unsigned commands = 0, dispatches = 0;
 
@@ -98,9 +99,9 @@ struct Profile {
   void report() const {
     if (enabled)
       std::fprintf(stderr, "nano wall=%.3f load=%.3f MiB=%.2f submit=%.3f gpu=%.3f expert_gpu=%.3f head_gpu=%.3f "
-                           "quant=%.3f gdp=%.3f attention=%.3f activation=%.3f commands=%u dispatches=%u\n",
+                           "quant=%.3f gdp=%.3f attention=%.3f commands=%u dispatches=%u\n",
                    now() - start, load, loaded / 1048576., submit, gpu, expertGpu, headGpu, quant, gdp, attention,
-                   activation, commands, dispatches);
+                   commands, dispatches);
   }
 };
 
@@ -358,20 +359,17 @@ class Nano {
     return linear(p + "wo", y, width, Mode::MXFP8);
   }
 
-  void activate(Row &y, Mode mode) {
-    const auto started = profile.now();
-    for (float &z : y) {
-      float a = 16.f * std::tanh(std::max(z, 0.f) / 16.f);
-      if (mode == Mode::Expert) a = bf(a);
-      z = bf(a * a);
-    }
-    profile.activation += profile.now() - started;
+  void activate(metal::CommandGraph &graph, uint32_t count, bool expert) {
+    ops::addNanoActivation(graph, gpu.view(output, 0, count * 4), gpu.view(input, 0, count * 2), count, expert);
   }
 
-  Row ffn(const std::string &p, const Row &x, int hidden, Mode mode) {
-    auto y = linear(p + ".w1", x, hidden, mode);
-    activate(y, mode);
-    return linear(p + ".w2", y, x.size(), mode);
+  Row ffn(const std::string &p, const Row &x, uint32_t hidden) {
+    metal::CommandGraph graph(3);
+    project(graph, prepare(x, Mode::MXFP8), p + ".w1", hidden, Mode::MXFP8);
+    activate(graph, hidden, false);
+    project(graph, gpu.view(input, 0, hidden * 2), p + ".w2", width, Mode::MXFP8);
+    submit(graph, Mode::MXFP8, width);
+    return result(width);
   }
 
   Row moe(const std::string &p, const Row &x, const Row &shortcut) {
@@ -388,23 +386,19 @@ class Nano {
     // Bias selects experts but does not enter their normalized weights.
     float total = 0;
     for (int i = 0; i < 10; ++i) total += scores[ids[i]];
-    // All ten experts read the same quantized latent. Keep the two waves
-    // independent within each command, then sum in the original routing order.
+    // The activation reuses the latent buffer after all ten readers finish.
+    // Keep reduction on the host in the original routing order.
     std::array<std::string, 10> names;
-    metal::CommandGraph up(10), down(10);
+    metal::CommandGraph graph(21);
     auto common = prepare(std::move(latent), Mode::Expert);
     for (int i = 0; i < 10; ++i) {
       names[i] = p + "experts." + std::to_string(ids[i]);
-      project(up, common, names[i] + ".w1", 4096, Mode::Expert, i * 4096);
+      project(graph, common, names[i] + ".w1", 4096, Mode::Expert, i * 4096);
     }
-    submit(up, Mode::Expert, 4096);
-    for (int i = 0; i < 10; ++i) {
-      auto y = result(4096, i * 4096);
-      activate(y, Mode::Expert);
-      auto x = prepare(std::move(y), Mode::Expert, i * 4096);
-      project(down, x, names[i] + ".w2", 768, Mode::Expert, i * 768);
-    }
-    submit(down, Mode::Expert, 768);
+    activate(graph, 10 * 4096, true);
+    for (int i = 0; i < 10; ++i)
+      project(graph, gpu.view(input, i * 4096 * 2, 4096 * 2), names[i] + ".w2", 768, Mode::Expert, i * 768);
+    submit(graph, Mode::Expert, 768);
     Row sum(768);
     for (int i = 0; i < 10; ++i) {
       auto y = result(768, i * 768);
@@ -414,7 +408,7 @@ class Nano {
     std::ranges::transform(sum, sum.begin(), bf);
     norm(sum, weights(p + "routed_expert_norm.weight", 768));
     auto routed = linear(p + "routed_expert_up_proj", sum, width);
-    auto shared = ffn(p + "shared_experts", x, 4096, Mode::MXFP8);
+    auto shared = ffn(p + "shared_experts", x, 4096);
     for (int j = 0; j < width; ++j) routed[j] += shared[j];
     return routed;
   }
@@ -446,7 +440,7 @@ public:
       switch (kind) {
       case 'M': update = gdp(p + "attention.", x, states[i]); break;
       case '*': update = attention(p + "attention.", x, states[i]); break;
-      case '-': update = ffn(p + "ffn.ffn", x, 12288, Mode::MXFP8); break;
+      case '-': update = ffn(p + "ffn.ffn", x, 12288); break;
       case 'E': update = moe(p, x, shortcut); break;
       }
       write(streams, update, branch + "_connection.writer");
