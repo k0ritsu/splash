@@ -31,19 +31,20 @@ def run(work, variant):
     params = json.loads((MODEL / "params.json").read_text())
     net = ops.load(MODEL, params)
     mx.clear_cache()
+    cases = json.loads((work / "ids.json").read_text())
     print(
         json.dumps(
             dict(
                 backend=variant,
                 mlx=mx.__version__,
                 mlx_lm=mlx_lm.__version__,
-                wy=gdp._use_wy(1, 1024, 24, 128, 64),
+                wy=gdp._use_wy(1, len(next(iter(cases.values()))), 24, 128, 64),
                 revision=ops.NEWER,
             )
         ),
         flush=True,
     )
-    for name, ids in json.loads((work / "ids.json").read_text()).items():
+    for name, ids in cases.items():
         prefix = work / f"{name}-{variant}"
         inputs = mx.array([ids], dtype=mx.int32)
         routes, states = [], []
@@ -106,14 +107,14 @@ def run(work, variant):
                 flush=True,
             )
         assert len(routes) == 28 and len(states) == 72
-        assert logits.shape == (1, 1024, 262144)
+        assert logits.shape == (1, len(ids), 262144)
         with prefix.with_suffix(".routes").open("wb") as stream:
             for inds, weights in routes:
                 np.asarray(inds.astype(mx.uint32)).tofile(stream)
                 np.asarray(weights.astype(mx.float32)).tofile(stream)
         with prefix.with_suffix(".layers").open("wb") as stream:
             for layer in states:
-                assert layer.shape == (1, 1024, 3, 3072)
+                assert layer.shape == (1, len(ids), 3, 3072)
                 np.asarray(layer.astype(mx.float32)).tofile(stream)
         scores = np.asarray(logits.astype(mx.float32))
         assert np.isfinite(scores).all()

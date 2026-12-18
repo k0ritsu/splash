@@ -1,0 +1,10 @@
+{"mode": "adaptive", "trial": 0, "prefill_ms": 248.23600000000002, "tokens": [75588]}
+{"mode": "ordered", "trial": 0, "prefill_ms": 92.85799999999999, "tokens": [75588]}
+{"mode": "fast", "trial": 0, "prefill_ms": 77.643, "tokens": [75588]}
+{"mode": "ordered", "trial": 1, "prefill_ms": 92.88499999999999, "tokens": [75588]}
+{"mode": "fast", "trial": 1, "prefill_ms": 77.512, "tokens": [75588]}
+{"mode": "adaptive", "trial": 1, "prefill_ms": 249.634, "tokens": [75588]}
+{"mode": "fast", "trial": 2, "prefill_ms": 77.724, "tokens": [75588]}
+{"mode": "adaptive", "trial": 2, "prefill_ms": 248.361, "tokens": [75588]}
+{"mode": "ordered", "trial": 2, "prefill_ms": 92.753, "tokens": [75588]}
+{"mode": "8+8+8+8+1", "rows": 33, "bitwise": true, "top1_matches": 33, "final_id": 75588, "max_abs": 0.0, "rmse": 0.0, "min_logit_cosine": 0.9999999999999998, "mean_kl": 0.0, "mean_tv": 0.0, "p95_tv": 0.0, "max_tv": 0.0, "max_tv_row": 0, "max_tv_top1": [1468, 1468], "tv_above_025": 0, "tv_above_05": 0, "reference_nll": 5.912128406529673, "reference_perplexity": 369.4917477314063, "nll": 5.912128406529673, "perplexity": 369.4917477314063}
