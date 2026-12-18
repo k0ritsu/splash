@@ -884,12 +884,21 @@ class Nano {
           const auto k = *static_cast<const uint32_t *>(d.bytes[0].data);
           // Between expert dispatches the latent buffer is idle. Expand
           // packed dense weights there once for all prompt tiles.
-          const bool expand = fast && fp8 && rows >= 512 && n * k <= capacity * layout::activation;
+          // On short windows the 12288-wide dense FFN needs more space.
+          // It has no routed branch, so its FP32 expert output is idle.
+          // Shared FFNs must preserve that output through their W2.
+          // The macOS 27 target uses Metal 4.1 and rounds packed-path
+          // activations to FP16. Preserve its original workspace decision.
+          constexpr bool directBF16 = __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 270000;
+          const bool wide = directBF16 && (n == 12288 || k == 12288);
+          const size_t bytes = size_t(n) * k * sizeof(uint16_t);
+          const auto &workspace = wide && bytes > expertInput.sizeBytes() ? expertOutput : expertInput;
+          const bool expand = fast && fp8 && rows >= 512 && bytes <= workspace.sizeBytes();
           if (expand) {
-            extra.add("nano_expand_mxfp8", {d.buffers[1].buffer, expertInput}, n * k,
+            extra.add("nano_expand_mxfp8", {d.buffers[1].buffer, workspace}, n * k,
                       {n * k / (16 * 128), 1, 1}, {128, 1, 1});
             prefill.push_back(extra.dispatches().back());
-            d.buffers[1].buffer = expertInput;
+            d.buffers[1].buffer = workspace;
           }
           const uint32_t height = fp8 && !expand ? 64 : 128;
           extra.add(fp8 && !expand ? "nano_tensor_mxfp8" : "nano_tensor_bf16",
