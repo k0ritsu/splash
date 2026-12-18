@@ -1,7 +1,7 @@
 #include "TextGeneration.hpp"
 
 #include "AwakeClock.hpp"
-#include "metal/kernels/common/nano_layout.h"
+#include "metal/kernels/common/nano_grouped.h"
 #include "model/Bfloat16.hpp"
 #include "model/SafetensorsCheckpoint.hpp"
 #include "model/SsdReaders.hpp"
@@ -13,10 +13,12 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <numeric>
 #include <unordered_map>
 
@@ -174,10 +176,10 @@ class Nano {
       *table++ = float(e);
       *table++ = float(e - float(e));
     }
-    ids = storage(2 * layout::rows * layout::routes, "expert IDs and slot maps");
-    factors = gpu.allocateBuffer(layout::rows * layout::routes * 4, metal::BufferStorage::Shared, "expert factors");
-    expertInput = storage(layout::rows * layout::activation / 2, "expert inputs");
-    expertOutput = gpu.allocateBuffer(layout::rows * layout::activation * 4, metal::BufferStorage::Shared, "expert outputs");
+    ids = storage(2 * capacity * layout::routes, "expert IDs and slot maps");
+    factors = gpu.allocateBuffer(capacity * layout::routes * 4, metal::BufferStorage::Shared, "expert factors");
+    expertInput = storage(capacity * layout::activation / 2, "expert inputs");
+    expertOutput = gpu.allocateBuffer(capacity * layout::activation * 4, metal::BufferStorage::Shared, "expert outputs");
     embeddings = load("tok_embeddings", vocab, width, false);
     for (size_t layer = 0; layer < pattern.size(); ++layer) {
       if (pattern[layer] != 'E') continue;
@@ -327,7 +329,7 @@ class Nano {
   }
 
   metal::MetalBuffer projectionRows(uint32_t offset, uint32_t n) {
-    return gpu.view(output, offset * 4, ops::rowBytes(layout::rows, layout::projection, n, 4));
+    return gpu.view(output, offset * 4, ops::rowBytes(capacity, layout::projection, n, 4));
   }
 
   // Bind the whole row extent for both graphs. The projection width is
@@ -599,7 +601,11 @@ class Nano {
   Graph decode{1200};
   // Copies share bindings and parameter storage with the immutable decode graph.
   std::vector<metal::ComputeDispatch> prefill;
-  std::vector<size_t> rowDispatches;
+  Graph extra;
+  Buffer params, scores, groups, indirect;
+  uint32_t capacity = 1, window = 1, preparedRows = 0;
+  size_t prefillBody = 0;
+  bool useTensor = false, mpp = false;
   Buffer position, streams, scratch, trace, winner;
   uint32_t stepIndex = 0;
   size_t body = 0;
@@ -657,7 +663,7 @@ class Nano {
         dst[i] = std::exp(-std::exp(a[h]) * (t > 20 ? t : std::log1p(std::exp(t))));
       }
     });
-    auto params = storage(layout::rows * layout::parameters, "GDP parameters");
+
     decode.add("nano_gdp_prepare", {output, params, decays, expTable}, {3, 1, 1}, {32, 1, 1});
     decode.add("nano_gdp", {output, params, storage(24 * 8192, "GDP state"), scratch, expTable, position},
                {48, 1, 1}, {32, 1, 1});
@@ -670,7 +676,7 @@ class Nano {
     gpuProject(width, p + "wk", 256, Mode::MXFP8, 4096);
     gpuProject(width, p + "wv", 256, Mode::MXFP8, 4352);
     auto cache = storage(context * 512, "KV cache");
-    auto scores = storage(layout::rows * layout::scores, "attention scores");
+
     decode.add("nano_kv", {output, cache, position}, {4, 1, 1}, {128, 1, 1});
     decode.add("nano_scores", {output, cache, position, scores}, {context / 16, 1, 1});
     decode.add("nano_attention", {scores, cache, position, input, expTable}, {16, 1, 1});
@@ -678,10 +684,17 @@ class Nano {
   }
 
   void buildGraph(bool observe) {
-    position = storage(2 + layout::rows, "prompt start, count and IDs");
-    streams = storage(layout::rows * layout::streams, "residuals");
-    scratch = storage(layout::rows * layout::scratch, "normalization");
-    if (observe) trace = storage(layout::rows * layout::trace, "trace");
+    // Only the recurrent state and KV cache survive a layer boundary.
+    params = storage(capacity * layout::parameters, "GDP parameters");
+    scores = storage(capacity * layout::scores, "attention scores");
+    if (capacity > layout::rows) {
+      groups = storage(nano_grouped::capacity(capacity, 8) * sizeof(nano_grouped::Group) / 4, "expert groups");
+      indirect = storage(6, "expert grids");
+    }
+    position = storage(2 + capacity, "prompt start, count and IDs");
+    streams = storage(capacity * layout::streams, "residuals");
+    scratch = storage(capacity * layout::scratch, "normalization");
+    if (observe) trace = storage(capacity * layout::trace, "trace");
     decode.add("nano_embed", {embeddings, position, streams}, {36, 1, 1});
     for (size_t i = 0; i < pattern.size(); ++i) {
       const char kind = pattern[i];
@@ -714,35 +727,67 @@ class Nano {
       gpuWrite(branch + "_connection.writer", kind == 'E');
       if (observe)
         decode.add("nano_snapshot", {streams, gpu.view(trace, i * layout::streams * 4,
-                     ops::rowBytes(layout::rows, layout::trace, layout::streams, 4))}, {36, 1, 1});
+                     ops::rowBytes(capacity, layout::trace, layout::streams, 4))}, {36, 1, 1});
     }
     body = decode.dispatches().size();
     gpuRead("wide_residual_readout", "norm", false);
     gpuProject(width, "output", vocab, Mode::Float);
-    auto partial = storage(layout::rows * 512, "logit shard winners");
-    winner = storage(layout::rows, "next token");
+    auto partial = storage(capacity * 512, "logit shard winners");
+    winner = storage(capacity, "next token");
     decode.add("nano_argmax", {output, partial, winner}, 0u, {256, 1, 1}, {32, 1, 1});
     decode.add("nano_argmax", {output, partial, winner}, 1u, {1, 1, 1}, {32, 1, 1});
     checkpoint.checkUnchanged();
   }
 
-  void buildPrefill() {
+  void buildPrefill(uint32_t rows, bool observe) {
     const auto work = decode.dispatches();
-    prefill.assign(work.begin(), work.end());
-    for (size_t i = 0; i < prefill.size(); ++i) {
-      auto &d = prefill[i];
+    prefill.clear();
+    extra = Graph(work.size());
+    const bool grouped = rows > layout::rows;
+    const uint32_t tile = mpp ? 16 : 8;
+    const uint32_t w2 = mpp ? 48 : 96;
+    for (size_t i = 0; i < work.size(); ++i) {
+      auto d = work[i];
       auto &name = d.pipelineName;
-      if (name == "nano_gemv_bf16") name = "nano_gemm_bf16";
-      else if (name == "nano_gemv_mxfp8") name = "nano_gemm_mxfp8";
-      else if (name != "nano_conv" && name != "nano_gdp") {
-        // GEMM consumes the tile in one grid. Convolution and GDP advance
-        // their own state in order. All other kernels take one z slice per row.
+      if (i == body) prefillBody = prefill.size();
+      if (i >= body && !observe) {
+        // Only the last residual needs a vocabulary projection. Run the
+        // original single-row head, with its input rebased to that row.
+        if (i == body)
+          d.buffers[0].buffer = gpu.view(streams, (rows - 1) * layout::streams * 4, layout::streams * 4);
+      } else if (name == "nano_gemv_bf16" || name == "nano_gemv_mxfp8") {
+        const bool fp8 = name == "nano_gemv_mxfp8";
+        const uint32_t n = d.threadgroups.x * 8;
+        if (useTensor && rows >= 32 && n % 64 == 0 && i < body) {
+          const auto k = *static_cast<const uint32_t *>(d.bytes[0].data);
+          extra.add(fp8 ? "nano_tensor_mxfp8" : "nano_tensor_bf16",
+                    {input, d.buffers[1].buffer, d.buffers[2].buffer},
+                    std::array<uint32_t, 4>{rows, n, k, 0}, {n / 64, (rows + 31) / 32, 1}, {64, 1, 1});
+          d = extra.dispatches().back();
+        } else {
+          name = fp8 ? "nano_gemm_mxfp8" : "nano_gemm_bf16";
+          d.threadgroups.y = (rows + 7) / 8;
+        }
+      } else if (name == "nano_bank" && grouped) {
+        const bool first = d.threadgroups.x == 128;
+        if (first) {
+          extra.add("nano_regroup", {ids, groups, indirect}, std::array<uint32_t, 4>{rows, tile, 128, w2},
+                    {1, 1, 1}, {512, 1, 1});
+          prefill.push_back(extra.dispatches().back());
+        }
+        name = mpp ? "nano_mpp16" : "nano_ordered8";
+        d.buffers[3].buffer = groups;
+        d.indirectThreadgroups = {indirect, first ? 0u : 12u};
+        d.threadgroups = {first ? 128u : w2, nano_grouped::capacity(rows, tile), 1};
+        if (mpp) d.threadsPerThreadgroup.x /= 2;
+      } else if (name != "nano_conv" && name != "nano_gdp") {
         if (name == "nano_bank") name = "nano_bank_gemm";
-        rowDispatches.push_back(i);
-        d.threadgroups.z = layout::rows;
+        d.threadgroups.z = rows;
       }
+      prefill.push_back(std::move(d));
     }
     gpu.preparePipelines(prefill);
+    preparedRows = rows;
   }
 
   int gpuStep(std::span<const int> tokens, bool predict, const ObserveRow &observe) {
@@ -756,21 +801,31 @@ class Nano {
     stepIndex += rows;
     auto work = decode.dispatches();
     if (rows > 1) {
-      if (prefill.front().threadgroups.z != rows) {
-        for (auto i : rowDispatches) prefill[i].threadgroups.z = rows;
-      }
+      if (preparedRows != rows) buildPrefill(rows, bool(observe));
       work = prefill;
     }
-    if (!predict && !observe) work = work.first(body);
+    if (!predict && !observe) work = work.first(rows > 1 ? prefillBody : body);
     const auto started = profile.now();
-    const auto timing = gpu.submitCommandAsync(work).wait();
+    metal::CommandTiming timing;
+    const bool split = rows > 1 && std::getenv("SPLASH_NANO_KERNEL_PROFILE");
+    if (split) {
+      std::unordered_map<std::string, double> totals;
+      for (const auto &d : work) {
+        const double seconds = gpu.submitCommandAsync({&d, 1}).wait().gpuSeconds;
+        timing.gpuSeconds += seconds;
+        totals[d.pipelineName + "/" + std::to_string(d.threadgroups.x)] += seconds;
+      }
+      for (auto &[key, seconds] : totals) std::fprintf(stderr, "%s %.3f ms\n", key.c_str(), seconds * 1000);
+    } else {
+      timing = gpu.submitCommandAsync(work).wait();
+    }
     profile.submit = profile.now() - started;
-    profile.commands = 1;
+    profile.commands = split ? work.size() : 1;
     profile.dispatches = work.size();
     profile.gpu = timing.gpuSeconds * 1000;
     int next = -1;
     if (predict || observe) {
-      for (uint32_t r = observe ? 0 : rows - 1; r < rows; ++r) {
+      for (uint32_t r = 0; r < (observe ? rows : 1u); ++r) {
         const auto id = static_cast<const uint32_t *>(winner.contents())[r];
         if (id >= vocab) throw std::runtime_error("non-finite output logits");
         next = int(id);
@@ -789,11 +844,28 @@ class Nano {
   }
 
 public:
-  Nano(const std::filesystem::path &directory, const std::filesystem::path &library)
+  Nano(const std::filesystem::path &directory, const std::filesystem::path &library, uint32_t promptRows)
       : gpu(library.string()), checkpoint(directory) {
     const auto *mode = std::getenv("SPLASH_NANO_RESIDENT");
     const bool resident = mode && std::string_view(mode) == "1";
-    const uint32_t rows = resident ? layout::rows : 1;
+    if (resident) {
+      window = context;
+      if (const char *v = std::getenv("SPLASH_NANO_WINDOW")) {
+        const auto end = v + std::strlen(v);
+        const auto result = std::from_chars(v, end, window);
+        if (result.ec != std::errc{} || result.ptr != end || !window || window > context)
+          throw std::invalid_argument("expected SPLASH_NANO_WINDOW in 1..2048");
+      }
+      window = std::min(window, promptRows);
+      capacity = (window + 7) / 8 * 8;
+      const auto enabled = [](const char *key) {
+        const auto value = std::getenv(key);
+        return value && std::string_view(value) == "1";
+      };
+      useTensor = enabled("SPLASH_NANO_TENSOR");
+      mpp = enabled("SPLASH_NANO_MPP");
+    }
+    const uint32_t rows = capacity;
     input = storage(rows * layout::activation / 2, "activation");
     output = storage(rows * layout::projection, "projection");
     if (resident) preload();
@@ -807,12 +879,12 @@ public:
     if (banks.empty()) return false;
     buildGraph(observe);
     gpu.preparePipelines(decode.dispatches());
-    buildPrefill();
+    if (window > 1) buildPrefill(window, observe);
     return true;
   }
 
   int promptSteps(std::span<const int> prompt, const ObserveRow &observe) {
-    const size_t batch = banks.empty() ? 1 : layout::rows;
+    const size_t batch = window;
     int next = -1;
     while (!prompt.empty()) {
       const auto tokens = prompt.first(std::min(prompt.size(), batch));
@@ -893,7 +965,7 @@ void generateTextSequence(const std::filesystem::path &directory, const std::fil
     throw std::invalid_argument("expected valid token IDs and at most 2048 tokens including generation");
   checkConfig(directory);
   const auto start = AwakeClock::now();
-  Nano model(directory, library);
+  Nano model(directory, library, prompt.size());
   const bool resident = model.prepareResident(bool(observe));
   const auto prepared = AwakeClock::now();
   int next = model.promptSteps(prompt, observe);
