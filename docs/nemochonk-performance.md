@@ -1,5 +1,7 @@
 # NemoChonk Nano Preview on M5 Max
 
+For single-sequence Fast decode, measured bandwidth, DSA profiling and probability checks, see the [M5 Max decode study](../dev/m5-prefill/decode/README.md).
+
 For chunked DSA through 1M tokens see the [long-context results](../dev/m5-prefill/long/README.md).
 For the earlier layer-wise resident implementation, see the
 [Code (Python) benchmark, numerical checks and profiling results](../dev/m5-prefill/resident/README.md).

@@ -1,0 +1,2 @@
+{"reference": "base.dsa", "candidate": "pre.dsa", "samples": 4096, "scores": 9439232, "changed": 0, "rmse": 0.0, "max_error": 0, "common": 8388608, "worst": 2048}
+{"reference": "base.dsa", "candidate": "final.dsa", "samples": 4096, "scores": 9439232, "changed": 0, "rmse": 0.0, "max_error": 0, "common": 8388608, "worst": 2048}
