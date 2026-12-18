@@ -1,0 +1,5 @@
+{"mode": "fast", "run": 0, "rows": 1024, "seconds": 0.512951, "tps": 1996.2920434895339, "token": 9178}
+{"mode": "fast", "run": 1, "rows": 1024, "seconds": 0.515455, "tps": 1986.5943680825678, "token": 9178}
+{"mode": "fast", "run": 2, "rows": 1024, "seconds": 0.519261, "tps": 1972.0333319852639, "token": 9178}
+{"mode": "fast", "run": 3, "rows": 1024, "seconds": 0.511118, "tps": 2003.451257830873, "token": 9178}
+{"mode": "fast", "run": 4, "rows": 1024, "seconds": 0.511445, "tps": 2002.170321344426, "token": 9178}

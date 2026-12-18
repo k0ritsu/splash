@@ -17,6 +17,12 @@ def main():
     parser.add_argument(
         "--rows", type=int, default=1024, choices=range(32, 2048), metavar="N"
     )
+    parser.add_argument(
+        "--corpora",
+        nargs="+",
+        choices=("code_python", "novel_en", "novel_ja", "novel_ko", "prose_en"),
+        default=["code_python", "novel_en", "novel_ja", "novel_ko", "prose_en"],
+    )
     args = parser.parse_args()
     with (
         tempfile.TemporaryDirectory() as tmp,
@@ -24,9 +30,14 @@ def main():
     ):
         fcntl.flock(lock, fcntl.LOCK_EX)
         ref, test = Path(tmp) / "ordered", Path(tmp) / "candidate"
-        for name in ("code_python", "novel_en", "novel_ja", "novel_ko"):
+        for name in args.corpora:
             if name == "code_python":
                 ids = code_ids(args.model)
+            elif name == "prose_en":
+                # The standard English prefix is the table of contents.
+                text = CORPUS.with_name("novel_en.txt").read_text()
+                start = text.index("Call me Ishmael")
+                ids = encode(args.model, text[start : start + 32000])
             else:
                 ids = encode(
                     args.model, CORPUS.with_name(name + ".txt").read_text()[:32000]

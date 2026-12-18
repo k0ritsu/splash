@@ -1,0 +1,4 @@
+{"window": 128, "before_ms": [1046.501], "after_ms": [892.454]}
+{"window": 256, "before_ms": [857.098], "after_ms": [677.198]}
+{"window": 512, "before_ms": [750.007], "after_ms": [573.375]}
+{"window": 1024, "before_ms": [704.974, 706.944, 708.295], "after_ms": [511.205]}
