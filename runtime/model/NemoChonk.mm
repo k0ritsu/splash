@@ -4,8 +4,9 @@
 #include "model/Bfloat16.hpp"
 #include "model/SafetensorsCheckpoint.hpp"
 #include "model/SsdReaders.hpp"
-#include "ops/NanoGemv.hpp"
+#include "model/WeightImages.hpp"
 #include "ops/NanoActivation.hpp"
+#include "ops/NanoGemv.hpp"
 
 #import <Foundation/Foundation.h>
 
@@ -197,10 +198,17 @@ class Nano {
       Row scales(t.bytes / sizeof(float));
       t.read(0, {reinterpret_cast<uint8_t *>(scales.data()), t.bytes});
       auto *w = reinterpret_cast<uint16_t *>(bytes);
-      for (float s : scales) {
-        if (!(s > 0) || !std::isfinite(s) || (std::bit_cast<uint32_t>(s) & 0x7fffff)) throw std::invalid_argument("invalid MXFP8 scale: " + name);
-        for (int j = 0; j < 32; ++j, ++w) *w = roundBfloat16(e4m3(widenBfloat16(*w), s));
-      }
+      constexpr size_t batch = 4096;
+      parallelFor((scales.size() + batch - 1) / batch, [&](size_t i, unsigned) {
+        const auto end = std::min(scales.size(), (i + 1) * batch);
+        for (size_t block = i * batch; block < end; ++block) {
+          const float s = scales[block];
+          if (!(s > 0) || !std::isfinite(s) || (std::bit_cast<uint32_t>(s) & 0x7fffff))
+            throw std::invalid_argument("invalid MXFP8 scale: " + name);
+          for (auto &value : std::span(w + block * 32, 32))
+            value = roundBfloat16(e4m3(widenBfloat16(value), s));
+        }
+      });
     }
     profile.load += profile.now() - started;
     profile.loaded += n * stride;
