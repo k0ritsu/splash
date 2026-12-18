@@ -15,16 +15,123 @@ echo '1 1000 1234' | build/splash generate-native "$MODEL" 1 2 --trace > /tmp/na
 shasum -a 256 /tmp/nano.ids /tmp/nano.f32
 ```
 
-Omit the profile variable for timing alone. Each profile line describes one
-input token. Skip the first six lines when averaging decode. Tracing also
+Omit the profile variable for timing alone. Each streaming profile line describes
+one input token. Skip the first six lines when averaging decode. Tracing also
 computes the vocabulary projection on every prompt position, so keep it
 separate from timing.
 
-## Resident Metal graph on M5 Max, 18 December 2026
+## Resident batch prefill and shared attention, 18 December 2026
 
-This follow-up uses the same 128 GiB Mac, 40 GPU cores, checkpoint,
-six-token prompt and 32 measured decode steps. The streaming route is
-still the default. To run the resident path and repeat the checks, use
+These measurements compare the sequential build at `5f810d8d` with
+`46204a3b` on the same 128 GiB M5 Max and four local shards. Each cell
+comes from one fresh profiled process. The prompt starts with BOS, then
+repeats `2599 9056 1398 10188 1460` to the requested length. Setup includes
+loading weights and preparing both graphs. Prefill ends at the first greedy
+ID, including the final vocabulary projection. Decode covers the following
+32 tokens with EOS set to 262143. The context limit remains 2048.
+
+| Prompt | Setup s, new | Prefill s, old → new | Prefill tok/s, old → new | Speedup | Decode tok/s, old → new | GPU ms/decode, old → new |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6 | 4.435 | 0.132 → 0.045 | 45.52 → 134.30 | 2.95× | 46.24 → 45.13 | 20.83 → 21.43 |
+| 128 | 4.338 | 2.459 → 0.482 | 52.06 → 265.48 | 5.10× | 45.78 → 45.85 | 21.17 → 21.03 |
+| 512 | 4.375 | 10.056 → 1.896 | 50.91 → 269.99 | 5.30× | 42.50 → 46.18 | 22.78 → 20.99 |
+| 2015 | 4.356 | 44.753 → 8.603 | 45.03 → 234.21 | 5.20× | 34.48 → 38.23 | 28.15 → 25.40 |
+
+The short decode difference did not persist across three paired repeats.
+The 32-step times were 0.690, 0.685 and 0.685 s before and 0.685, 0.700
+and 0.685 s after. Both medians were 46.72 tok/s. The corresponding
+prefill medians were 0.1264 and 0.0443 s.
+
+A paired repeat at 2015 tokens measured 48.470 vs 8.140 s for prefill
+and 32.06 vs 38.37 tok/s for decode. All 33 generated IDs matched in
+each pair, including at the context limit. Absolute rates varied between
+runs, so the table reports the original sweep without substituting faster
+repeats.
+
+Metal allocations rose from 53.06 to 53.08 GiB for ordinary resident
+generation. A trace uses 53.10 GiB. Most of the time to the first token
+on short requests is still spent loading weights. The default streaming
+route is unchanged.
+
+### Changes and experiments
+
+* **Attention.** One 256-thread group handles a head. Its first SIMD
+  group computes the maximum and probabilities for each 64-key tile.
+  All channels share these weights and a single ordered FP32 denominator.
+  The numerator still rounds weights to BF16 and rescales at the same
+  tile boundaries. After 512 prompt tokens, decode improved from 42.50
+  to 46.04 tok/s with this change alone. A discarded variant shared
+  probabilities across only 32 channels using SIMD broadcasts. It
+  reached 43.96 tok/s and still repeated work eight times per head.
+* **RMS.** Staging the mixed residual directly in threadgroup memory
+  eliminates 101 separate residual-read dispatches and their writes
+  to scratch per full graph. The sum retains its original left-to-right FMA order.
+  After a six-token prompt, 32 decode steps took 0.686 s before fusion
+  and 0.681 s after it. The timing difference is small.
+* **MXFP4.** W1 assigns four independent output tiles per threadgroup,
+  accumulating alternating one- and two-step splits locally. W2 unrolls
+  four 64-input steps at a time. Isolated warm synthetic measurements
+  fell from 51.45 to 46.83 µs for W1 and 47.59 to 45.73 µs for W2.
+  These timings do not predict the full graph speedup. Short decode
+  took 0.685 s after this change.
+* **BF16 and MXFP8.** Each 8×8 MMA now consumes eight prompt rows
+  instead of replicating one. The two FP32 accumulation chains and
+  eight ordered splits are unchanged. Each packed MXFP8 block is
+  expanded once for all eight rows. The last partial tile has padded
+  activations. Only live rows enter state updates. Single-row tails and
+  decode use GEMV. Convolution and GDP advance sequentially inside
+  their kernels. KV writes run together, with scores and softmax bounded
+  by each row's absolute position.
+* **Expert reuse.** The latent kernel records one four-bit slot per
+  prompt row for each expert. The first occurrence runs W1 and W2
+  for every row that selected it. Results go back to the original
+  top-ten slots before the ordered weighted sum. At 512 tokens, dense
+  GEMM with per-row experts reached 206.74 tok/s. Grouping experts
+  raised this to 268.27 tok/s. With 2015 tokens the corresponding
+  rates were 205.49 and 264.23 tok/s.
+* **Rejected dense unroll.** Unrolling the BF16 and MXFP8 outer
+  loop twice gave 270.79 vs 268.27 tok/s at 512 repeated tokens.
+  A second test used BOS and 511 draws from Python
+  `random.Random(42).randrange(100, 30000)` with a single generator.
+  The baseline took 10.136 s, dense batching 2.526 s, grouped experts
+  1.980 and 1.977 s, and the extra unroll 1.961 and 2.038 s. All
+  33 IDs matched. With no consistent gain, the extra unroll was dropped.
+
+### Reproduction and numerical checks
+
+Retain the sequential executable and its matching `splash.metallib`
+together before building the new version. Run from the repository root.
+
+```sh
+MODEL="$HOME/Documents/Strata/Models/NemoChonk-Nano"
+make -j8
+python3 dev/benchmarks/nemochonk_profile.py "$MODEL" --lengths 6 128 512 2015
+python3 dev/benchmarks/nemochonk_profile.py "$MODEL" --compare /tmp/before/splash --lengths 6 6 6 2015
+python3 dev/tests/nemochonk_batch.py "$MODEL" /tmp/before/splash build/splash
+dev/tests/nemochonk_resident.sh "$MODEL"
+```
+
+The resident profile now reports one line per command, with `rows`
+giving its actual token count. The benchmark also accepts sequential
+binaries that omit this field. Tracing includes every vocabulary row and
+all 72 residual snapshots in token order. Keep it separate from timing.
+
+The batch regression compared prefixes of 1, 7, 8, 9, 15, 17 and
+65 tokens with the sequential executable. Across those prefixes,
+113,309,696 FP32 values were finite and byte-identical, including
+the final partial tile after a full one and the first key after a
+64-key boundary. Each prefix also gave the same nine greedy IDs with
+tracing disabled. The original streaming regression passed all 33 IDs
+and 47,367,168 FP32 values across the three-token reference and the
+24-token English and Russian traces. These comparisons preserve the
+previous native results, including the documented CPU near-tie.
+They do not measure agreement with CUDA.
+
+## Earlier sequential resident graph on M5 Max, 18 December 2026
+
+The sequential measurements at `5f810d8d` used the same 128 GiB Mac,
+40 GPU cores, checkpoint, six-token prompt and 32 measured decode steps. The streaming route is
+still the default. To reproduce this historical run, use that revision with
 
 ```sh
 make -j8

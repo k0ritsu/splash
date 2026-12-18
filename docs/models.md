@@ -31,11 +31,13 @@ takes about 52.4 GiB. This command runs independently of the HTTP server,
 with no vision, MTP, DFlash, or persistent prefix cache.
 
 For a Mac with enough free unified memory, set `SPLASH_NANO_RESIDENT=1`
-to preload the text weights and run one Metal graph per position. On the
-128 GiB M5 Max this used 53.06 GiB of Metal allocations plus host memory
-and temporary loading buffers. Startup takes longer, especially for short
-requests. The GPU picks the ten experts and returns one greedy ID. Prompt
-positions still run sequentially.
+to preload the text weights. On the 128 GiB M5 Max this used 53.08 GiB
+of Metal allocations plus host memory and temporary loading buffers.
+Startup takes longer, especially for short requests. Prefill runs up to
+eight prompt positions per Metal graph, sharing dense projections and
+the weights of experts selected by multiple tokens. Recurrent updates
+remain in causal order. Decode uses one graph per generated position
+and returns one greedy ID.
 
 ```sh
 SPLASH_NANO_RESIDENT=1 ./splash generate --model-dir "$MODEL" --raw --prompt 'The capital of France is'
