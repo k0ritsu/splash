@@ -21,14 +21,18 @@ during reasoning. Use `--raw` for a BOS-prefixed completion. The native
 runtime reports time to the first token including weight loading, the number
 and duration of subsequent steps, and allocated Metal memory on stderr.
 
-This path supports up to 2048 tokens total, including the requested output.
-Within the checkpoint's DSA top-k every causal position is visible. The decoder
-uses full NoPE multi-query attention in those layers and three sequential
-Gated DeltaProduct updates per token in the recurrent layers. By default it
-loads routed experts on demand and retains them for the sequence. Memory grows with the
-number of distinct experts used. The full set of text projection weights
-takes about 52.4 GiB. This command runs independently of the HTTP server,
-with no vision, MTP, DFlash, or persistent prefix cache.
+The maximum request is **1,048,576 tokens**, including the reserved output.
+Through position 2048 each NoPE multi-query attention layer sees every
+causal key. Beyond that point its own four-head DSA indexer selects 2048
+keys from the full visible history. The recurrent layers apply one decay
+and three Gated DeltaProduct updates per token.
+
+Requests exceeding 2048 total tokens automatically preload all text weights.
+Shorter requests load routed experts on demand by default and retain them
+for the sequence. Memory grows with the number of distinct experts used.
+The full set of text projection weights takes about 52.4 GiB. This command
+runs independently of the HTTP server, with no vision, MTP, DFlash, or
+persistent prefix cache.
 
 For a Mac with enough free unified memory, set `SPLASH_NANO_RESIDENT=1`
 to preload the text weights. On the 128 GiB M5 Max a 1024-token prompt
@@ -40,7 +44,11 @@ reads assignments from across the window, while the recurrent updates
 and the sum of the ten routed outputs retain their original order.
 Set `SPLASH_NANO_WINDOW` to a smaller number of rows to bound temporary
 memory. Values from 1 to 2048 are accepted. Windows of up to eight rows
-use the local expert path. Decode still uses one graph per generated position.
+use the local expert path. The runtime can reduce this upper bound further
+to keep temporary index scores within 2 GiB. The eight layers together
+retain 10 KiB of KV and index keys per token, up to 10 GiB at full context.
+Decode uses one graph per generated position. See the [long-context tests
+and comparison with MLX](../dev/m5-prefill/long/README.md).
 
 On M5, `SPLASH_NANO_FAST=1` opts into TensorOps and parallel GDP reductions.
 This can change logits and generated text. See the [Code measurements and

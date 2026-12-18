@@ -1,0 +1,3 @@
+{"mode": "fast", "window": 2048, "prompt": 4096, "samples": 48, "max_error": 1.7670678e-06, "min_common": 2048}
+{"mode": "ordered8", "window": 521, "prompt": 4096, "samples": 112, "max_error": 2.25893217e-06, "min_common": 2048}
+{"mode": "adaptive", "window": 256, "prompt": 2057, "samples": 48, "max_error": 1.98544345e-06, "min_common": 2048}

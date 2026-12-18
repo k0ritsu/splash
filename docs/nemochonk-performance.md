@@ -1,6 +1,7 @@
 # NemoChonk Nano Preview on M5 Max
 
-For the current layer-wise resident implementation, see the
+For chunked DSA through 1M tokens see the [long-context results](../dev/m5-prefill/long/README.md).
+For the earlier layer-wise resident implementation, see the
 [Code (Python) benchmark, numerical checks and profiling results](../dev/m5-prefill/resident/README.md).
 The eight-row measurements below describe the previous implementation.
 
