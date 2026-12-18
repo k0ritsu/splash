@@ -110,13 +110,13 @@ kernel void nano_ordered8(device const nano_gemv::Eight *x, device const uchar *
 }
 
 // Gather BF16 activations and unpack MXFP4 directly into cooperative tensors.
-// One SIMD group per 16 columns of W1, four SIMD groups per W2 tile.
+// One SIMD group per 32 columns of W1, two SIMD groups per W2 tile.
 kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device float *out,
                        device const Group *groups, constant uint &k, uint2 tile [[threadgroup_position_in_grid]],
                        uint sg [[simdgroup_index_in_threadgroup]]) {
   using namespace mpp::tensor_ops;
 
-  constexpr auto desc = matmul2d_descriptor(16, 16, 32, false, true, false,
+  constexpr auto desc = matmul2d_descriptor(16, 32, 32, false, true, false,
                                             matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<desc, execution_simdgroup> op;
   auto a = op.get_left_input_cooperative_tensor<bfloat, bfloat, float>();
@@ -124,7 +124,7 @@ kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device 
   auto c = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
   device const Group &g = groups[tile.y];
   auto w = bank + g.expert * bankBytes;
-  const uint col = (tile.x * (k == 768 ? 2 : 4) + sg) * 16;
+  const uint col = (tile.x * (k == 768 ? 1 : 2) + sg) * 32;
 #pragma unroll
   for (ushort i = 0; i < c.get_capacity(); ++i) c[i] = 0.f;
 #pragma unroll(2)
@@ -135,20 +135,24 @@ kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device 
       auto ia = a.get_multidimensional_index(i);
       const uint route = uint(ia[1]) < g.count ? g.routes[ia[1]] : 0;
       const auto values = *reinterpret_cast<device const bfloat4 *>(x + inputOffset(route, k) + s + ia[0]);
+#pragma unroll
+      for (ushort t = 0; t < 4; ++t) a[i + t] = values[t];
+    }
+#pragma unroll
+    for (ushort i = 0; i < b.get_capacity(); i += 4) {
       auto ib = b.get_multidimensional_index(i);
       const uint row = col + ib[1], j = s + ib[0];
       auto codes = nano_gemv::Codes::load(w + row * (k / 2), w + 4096 * 768 / 2 + row * (k / 32), j / 8);
       codes.packed >>= 4 * (j % 8);
 #pragma unroll
       for (ushort t = 0; t < 4; ++t) {
-        a[i + t] = values[t];
         b[i + t] = bfloat(codes[t]);
       }
     }
     op.run(a, b, c);
   }
 #pragma unroll
-  for (ushort i = 0; i < 8; ++i) {
+  for (ushort i = 0; i < c.get_capacity(); ++i) {
     auto ic = c.get_multidimensional_index(i);
     if (uint(ic[1]) < g.count) {
       out[outputOffset(g.routes[ic[1]], k) + col + ic[0]] = c[i];

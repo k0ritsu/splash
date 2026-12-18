@@ -784,7 +784,7 @@ class Nano {
         d.buffers[3].buffer = groups;
         d.indirectThreadgroups = {indirect, first ? 0u : 12u};
         d.threadgroups = {first ? 128u : w2, nano_grouped::capacity(rows, tile), 1};
-        if (mpp) d.threadsPerThreadgroup.x /= 2;
+        if (mpp) d.threadsPerThreadgroup.x /= 4;
       } else if (name == "nano_conv" && fast && rows >= 32) {
         name = "nano_conv_window";
         d.threadgroups.x *= 8;
