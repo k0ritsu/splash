@@ -1,4 +1,5 @@
 #pragma clang fp reassociate(off)
+#include "metal/kernels/common/nano_activation.h"
 #include "metal/kernels/common/nano_grouped.h"
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 
@@ -113,7 +114,7 @@ kernel void nano_ordered8(device const nano_gemv::Eight *x, device const uchar *
 // One SIMD group per 32 columns of W1, two SIMD groups per W2 tile.
 kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device float *out,
                        device const Group *groups, constant uint &k, uint2 tile [[threadgroup_position_in_grid]],
-                       uint sg [[simdgroup_index_in_threadgroup]]) {
+                       uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
   using namespace mpp::tensor_ops;
 
   constexpr auto desc = matmul2d_descriptor(16, 32, 32, false, true, false,
@@ -150,6 +151,21 @@ kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device 
       }
     }
     op.run(a, b, c);
+  }
+  // W1 owns exactly one quantization block per route. Reorder the
+  // cooperative fragment locally before computing its SIMD maximum.
+  threadgroup float tileValues[16 * 32];
+  if (k == 768) {
+#pragma unroll
+    for (ushort i = 0; i < c.get_capacity(); ++i) {
+      auto ic = c.get_multidimensional_index(i);
+      tileValues[ic[1] * 32 + ic[0]] = c[i];
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    auto dst = reinterpret_cast<device ushort *>(out);
+    for (uint r = 0; r < g.count; ++r)
+      dst[outputOffset(g.routes[r], k) + col + lane] = nano_activate_block(tileValues[r * 32 + lane], true);
+    return;
   }
 #pragma unroll
   for (ushort i = 0; i < c.get_capacity(); ++i) {

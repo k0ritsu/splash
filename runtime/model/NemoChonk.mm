@@ -784,7 +784,15 @@ class Nano {
         d.buffers[3].buffer = groups;
         d.indirectThreadgroups = {indirect, first ? 0u : 12u};
         d.threadgroups = {first ? 128u : w2, nano_grouped::capacity(rows, tile), 1};
-        if (mpp) d.threadsPerThreadgroup.x /= 4;
+        if (mpp) {
+          d.threadsPerThreadgroup.x /= 4;
+          // The next reader overwrites input after W2. W1 can use it
+          // while all expert tiles are still gathering the latent.
+          d.buffers[first ? 2 : 0].buffer = input;
+        }
+      } else if (grouped && mpp && name == "nano_activation" &&
+                 *static_cast<const uint32_t *>(d.bytes[0].data)) {
+        continue;
       } else if (name == "nano_conv" && fast && rows >= 32) {
         name = "nano_conv_window";
         d.threadgroups.x *= 8;
