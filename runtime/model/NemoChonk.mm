@@ -764,8 +764,17 @@ class Nano {
         const uint32_t n = d.threadgroups.x * 8;
         if (useTensor && rows >= 32 && n % 64 == 0 && i < body) {
           const auto k = *static_cast<const uint32_t *>(d.bytes[0].data);
-          const uint32_t height = fp8 ? 64 : 128;
-          extra.add(fp8 ? "nano_tensor_mxfp8" : "nano_tensor_bf16",
+          // Between expert dispatches the latent buffer is idle. Expand
+          // packed dense weights there once for all prompt tiles.
+          const bool expand = fast && fp8 && rows >= 512 && n * k <= capacity * layout::activation;
+          if (expand) {
+            extra.add("nano_expand_mxfp8", {d.buffers[1].buffer, expertInput}, n * k,
+                      {n * k / (16 * 128), 1, 1}, {128, 1, 1});
+            prefill.push_back(extra.dispatches().back());
+            d.buffers[1].buffer = expertInput;
+          }
+          const uint32_t height = fp8 && !expand ? 64 : 128;
+          extra.add(fp8 && !expand ? "nano_tensor_mxfp8" : "nano_tensor_bf16",
                     {input, d.buffers[1].buffer, d.buffers[2].buffer},
                     std::array<uint32_t, 4>{rows, n, k, 0}, {n / 64, (rows + height - 1) / height, 1}, {128, 1, 1});
           d = extra.dispatches().back();

@@ -1,9 +1,7 @@
 #include "metal/kernels/common/nano_layout.h"
 #include <metal_stdlib>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-#if __METAL_VERSION__ < 410
 #include "metal/kernels/common/quant_formats.h"
-#endif
 
 using namespace metal;
 using namespace mpp::tensor_ops;
@@ -59,6 +57,16 @@ kernel void nano_tensor_bf16(device bfloat *x [[buffer(0)]], device bfloat *w [[
   auto rhs = b.slice(0, n);
   auto dest = dst.slice(n, m);
   op.run(lhs, rhs, dest);
+}
+
+// Each aligned vector stays within one 32-code scale block.
+kernel void nano_expand_mxfp8(device const uint4 *weights, device bfloat4 *expanded,
+                              constant uint &elements, uint i [[thread_position_in_grid]]) {
+  auto scales = reinterpret_cast<device const uchar *>(weights) + elements;
+  const float scale = quant_mxfp8_scale(scales[i / 2]);
+  const uint4 packed = weights[i];
+#pragma unroll
+  for (uint j = 0; j < 4; ++j) expanded[i * 4 + j] = bfloat4(float4(quant_e4m3_word(packed[j])) * scale);
 }
 
 kernel void nano_tensor_mxfp8(device bfloat *x [[buffer(0)]], device uchar *w [[buffer(1)]],
