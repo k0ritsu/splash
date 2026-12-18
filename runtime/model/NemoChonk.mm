@@ -802,8 +802,13 @@ class Nano {
       } else if (name == "nano_conv" && fast && rows >= 32) {
         name = "nano_conv_window";
         d.threadgroups.x *= 8;
+      } else if (name == "nano_gdp_prepare" && fast && rows >= 32) {
+        name = "nano_gdp_wy_prepare";
+        d.buffers[1].buffer = scores;
+        d.threadgroups = {24, 1, rows};
       } else if (name == "nano_gdp" && fast && rows >= 32) {
-        name = "nano_gdp_simd";
+        name = "nano_gdp_wy";
+        d.buffers[1].buffer = scores;
         d.threadgroups.x = 24 * 16;
       } else if (name != "nano_conv" && name != "nano_gdp") {
         if (name == "nano_bank") name = "nano_bank_gemm";

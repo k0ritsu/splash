@@ -249,47 +249,110 @@ kernel void nano_gdp(device const float *x, device const float *params, device f
   }
 }
 
-// Four channels share a SIMD group. Each eight-lane reduction owns
-// 128 state values, with the three rank-one updates kept in order.
-inline float nano_dot8(thread const float4 *v, device const float4 *key) {
-  float sum = 0;
-#pragma unroll
-  for (uint j = 0; j < 4; ++j) sum += dot(v[j], key[j * 8]);
-  for (ushort d = 4; d; d >>= 1) sum += simd_shuffle_xor(sum, d);
-  return sum;
+namespace nano_wy {
+// Reuse the idle attention scores as [head][row]. Convolution has
+// already rounded K and Q to BF16. Keep their scales separate.
+struct Token {
+  bfloat4 vectors[4][32]; // K0, K1, K2, Q
+  float4 values[64];      // V0, V1, V2, SiLU(gate)
+  float4 scale;
+  float4 betaDecay;
+  float4 pairs;           // K0.K1, K0.K2, K1.K2
+  float4 query;           // K0.Q, K1.Q, K2.Q
+};
+static_assert(24 * sizeof(Token) <= nano_layout::scores * sizeof(float), "GDP workspace");
+
+inline float sum4(float4 a) { return (a.x + a.y) + (a.z + a.w); }
 }
 
-kernel void nano_gdp_simd(device const float *x, device const float *params, device float *state, device float *y,
-                          device const float2 *table, device const uint *position,
-                          uint tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-  const uint i = tile * 4 + lane / 8, h = i / 64;
-  device float *m = state + h * 8192 + i % 64 + lane % 8 * 4 * 64;
-  float4 v[4];
+// Prepare one head per SIMD group, independent across prompt positions.
+kernel void nano_gdp_wy_prepare(device const float *x, device nano_wy::Token *tokens,
+                                device const float *decays, device const float2 *table,
+                                uint3 tile [[threadgroup_position_in_grid]], uint3 grid [[threadgroups_per_grid]],
+                                uint lane [[thread_index_in_simdgroup]]) {
+  const uint h = tile.x;
+  x += tile.z * nano_layout::projection;
+  device auto &t = tokens[h * grid.z + tile.z];
+  const auto qk = reinterpret_cast<device const float4 *>(x) + lane;
+  const auto keys = qk + 768 + h * 96;
+  const float4 a = keys[0], b = keys[32], c = keys[64], q = qk[h * 32];
+  t.vectors[0][lane] = bfloat4(a);
+  t.vectors[1][lane] = bfloat4(b);
+  t.vectors[2][lane] = bfloat4(c);
+  t.vectors[3][lane] = bfloat4(q);
+
+  const float4 norm = simd_sum(float4(dot(a, a), dot(b, b), dot(c, c), dot(q, q)));
+  const float3 kk = simd_sum(float3(dot(a, b), dot(a, c), dot(b, c)));
+  const float3 kq = simd_sum(float3(dot(a, q), dot(b, q), dot(c, q)));
+  if (!lane) {
+    const float4 s = precise::divide(float4(1.f), precise::sqrt((norm + 1e-6f) * float4(1, 1, 1, 128)));
+    const ushort dt = as_type<ushort>(bfloat(x[16968 + h]));
+    const float3 beta = float3(bfloat3(float3(x[16896 + 3 * h], x[16897 + 3 * h], x[16898 + 3 * h])));
+    t.scale = s;
+    t.pairs = float4(kk * s.xxy * s.yzz, 0.f);
+    t.query = float4(kq * s.xyz * s.w, 0.f);
+    t.betaDecay = float4(logistic(beta.x, table), logistic(beta.y, table),
+                         logistic(beta.z, table), decays[h * 65536 + dt]);
+  }
+  for (uint i = lane; i < 64; i += 32) {
+    const auto v = x + 12288 + h * 192 + i;
+    const float gate = float(bfloat(x[16992 + h * 64 + i]));
+    t.values[i] = float4(v[0], v[64], v[128], gate * logistic(gate, table));
+  }
+}
+
+// Keep the persistent [head][key][value] state compatible with decode.
+// Each eight-lane team projects one state column onto all four vectors
+// before applying any update. The three deltas solve a triangular system.
+kernel void nano_gdp_wy(device const nano_wy::Token *tokens [[buffer(1)]], device float *state [[buffer(2)]],
+                        device float *y [[buffer(3)]], device const uint *position [[buffer(5)]],
+                        uint tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  const uint i = tile * 4 + lane / 8, h = i / 64, segment = lane % 8;
+  const uint rows = position[1];
+  tokens += h * rows;
+  device float *m = state + h * 8192 + i % 64 + segment * 4 * 64;
+  float4 st[4];
 #pragma unroll
-  for (uint j = 0; j < 16; ++j) v[j / 4][j % 4] = m[(j / 4 * 32 + j % 4) * 64];
-  for (uint row = 0; row < position[1]; ++row) {
+  for (uint j = 0; j < 16; ++j) st[j / 4][j % 4] = m[(j / 4 * 32 + j % 4) * 64];
+
+  for (uint row = 0; row < rows; ++row) {
+    device const auto &t = tokens[row];
+    const float4 v = t.values[i % 64], beta = t.betaDecay, scale = t.scale;
+    const float3 kk = t.pairs.xyz, kq = t.query.xyz;
+    float4 a[4], b[4], c[4];
+    float4 da = 0, db = 0, dc = 0, dq = 0;
 #pragma unroll
-    for (uint j = 0; j < 4; ++j) v[j] *= params[96 + h];
-    device const float4 *qk = reinterpret_cast<device const float4 *>(x) + lane % 8;
-#pragma unroll
-    for (uint t = h * 3; t < h * 3 + 3; ++t) {
-      auto key = qk + 768 + t * 32;
-      const float sum = nano_dot8(v, key);
-      const float delta = params[24 + t] * (x[12288 + t * 64 + i % 64] - sum);
-#pragma unroll
-      for (uint j = 0; j < 4; ++j) v[j] = fma(float4(delta), key[j * 8], v[j]);
+    for (uint j = 0; j < 4; ++j) {
+      const uint k = j * 8 + segment;
+      a[j] = float4(t.vectors[0][k]);
+      b[j] = float4(t.vectors[1][k]);
+      c[j] = float4(t.vectors[2][k]);
+      da = fma(st[j], a[j], da);
+      db = fma(st[j], b[j], db);
+      dc = fma(st[j], c[j], dc);
+      dq = fma(st[j], float4(t.vectors[3][k]), dq);
     }
-    const float response = nano_dot8(v, qk + h * 32);
-    if (!(lane % 8)) {
-      const float gate = bf(x[16992 + i]);
-      y[i] = bf(response * params[h]) * (gate * logistic(gate, table));
+    float4 p(nano_wy::sum4(da), nano_wy::sum4(db), nano_wy::sum4(dc), nano_wy::sum4(dq));
+#pragma unroll
+    for (ushort d = 4; d; d >>= 1) p += simd_shuffle_xor(p, d);
+    p = (p * beta.w) * scale;
+    const float u0 = beta.x * (v.x - p.x);
+    const float u1 = beta.y * fma(-kk.x, u0, v.y - p.y);
+    const float u2 = beta.z * fma(-kk.z, u1, fma(-kk.y, u0, v.z - p.z));
+    const float3 update = float3(u0, u1, u2) * scale.xyz;
+#pragma unroll
+    for (uint j = 0; j < 4; ++j) {
+      st[j] = fma(a[j], float4(update.x), st[j] * beta.w);
+      st[j] = fma(b[j], float4(update.y), st[j]);
+      st[j] = fma(c[j], float4(update.z), st[j]);
     }
-    x += nano_layout::projection;
-    params += nano_layout::parameters;
-    y += nano_layout::scratch;
+    if (!segment) {
+      const float response = fma(kq.z, u2, fma(kq.y, u1, fma(kq.x, u0, p.w)));
+      y[row * nano_layout::scratch + i] = float(bfloat(response)) * v.w;
+    }
   }
 #pragma unroll
-  for (uint j = 0; j < 16; ++j) m[(j / 4 * 32 + j % 4) * 64] = v[j / 4][j % 4];
+  for (uint j = 0; j < 16; ++j) m[(j / 4 * 32 + j % 4) * 64] = st[j / 4][j % 4];
 }
 
 kernel void nano_kv(device const float *x, device float *cache, device const uint *position,
