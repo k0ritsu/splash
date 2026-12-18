@@ -252,10 +252,14 @@ class Nano {
     std::string name;
     uint32_t size;
     Row &row;
-    bool round = true;
   };
 
-  void together(const Row &x, Mode mode, std::initializer_list<Target> targets) {
+  struct Route {
+    std::string prefix;
+    Row shortcut, scores, latent;
+  };
+
+  void mixerInputs(Route &route, const Row &x, Mode mode, std::initializer_list<Target> targets) {
     auto common = prepare(x, mode);
     metal::CommandGraph graph(targets.size());
     uint32_t offset = 0;
@@ -263,10 +267,21 @@ class Nano {
       project(graph, common, t.name, t.size, mode, offset);
       offset += t.size;
     }
-    submit(graph, mode, offset);
+    // The shortcut reads the pre-mixer streams. Its router and latent
+    // projection can run alongside the mixer, using disjoint scratch.
+    if (!route.shortcut.empty()) {
+      auto shortcut = prepare(std::move(route.shortcut), Mode::BF16, width);
+      project(graph, shortcut, route.prefix + "gate", 512, Mode::BF16, offset);
+      project(graph, shortcut, route.prefix + "routed_expert_down_proj", 768, Mode::BF16, offset + 512);
+      submit(graph, mode, offset + 1280);
+      route.scores = result(512, offset, false);
+      route.latent = result(768, offset + 512);
+    } else {
+      submit(graph, mode, offset);
+    }
     offset = 0;
     for (const auto &t : targets) {
-      t.row = result(t.size, offset, t.round);
+      t.row = result(t.size, offset);
       offset += t.size;
     }
   }
@@ -310,10 +325,10 @@ class Nano {
     return x;
   }
 
-  Row gdp(const std::string &p, const Row &x, State &state) {
+  Row gdp(const std::string &p, const Row &x, State &state, Route &route) {
     constexpr int heads = 24, dk = 128, dv = 64, steps = 3;
     Row q, k, v, beta, dt, gate;
-    together(x, Mode::BF16, {{p + "wq", heads * dk, q}, {p + "wk", heads * steps * dk, k},
+    mixerInputs(route, x, Mode::BF16, {{p + "wq", heads * dk, q}, {p + "wk", heads * steps * dk, k},
                              {p + "wv", heads * steps * dv, v}, {p + "w_beta", heads * steps, beta},
                              {p + "w_decay", heads, dt}, {p + "wo_gate", heads * dv, gate}});
     q = conv(p + "q", std::move(q), state.q);
@@ -361,10 +376,10 @@ class Nano {
     return linear(p + "wo", gate, width);
   }
 
-  Row attention(const std::string &p, const Row &x, State &state) {
+  Row attention(const std::string &p, const Row &x, State &state, Route &route) {
     constexpr int heads = 16, dim = 256;
     Row q;
-    together(x, Mode::MXFP8, {{p + "wq", heads * dim, q}, {p + "wk", dim, state.keys.emplace_back()},
+    mixerInputs(route, x, Mode::MXFP8, {{p + "wq", heads * dim, q}, {p + "wk", dim, state.keys.emplace_back()},
                               {p + "wv", dim, state.values.emplace_back()}});
     const auto started = profile.now();
     quantize(state.keys.back(), 128);
@@ -408,9 +423,8 @@ class Nano {
     project(graph, gpu.view(input, 0, hidden * 2), p + ".w2", width, Mode::MXFP8);
   }
 
-  Row moe(const std::string &p, const Row &x, const Row &shortcut) {
-    Row scores, latent;
-    together(shortcut, Mode::BF16, {{p + "gate", 512, scores, false}, {p + "routed_expert_down_proj", 768, latent}});
+  Row moe(const std::string &p, const Row &x, Route &route) {
+    auto &scores = route.scores;
     std::ranges::transform(scores, scores.begin(), sigmoid);
     const auto &bias = weights(p + "router_biases", 512);
     std::array<int, 512> ids;
@@ -426,7 +440,7 @@ class Nano {
     // Keep reduction on the host in the original routing order.
     std::array<std::string, 10> names;
     metal::CommandGraph graph(21);
-    auto common = prepare(std::move(latent), Mode::Expert);
+    auto common = prepare(std::move(route.latent), Mode::Expert);
     for (int i = 0; i < 10; ++i) names[i] = p + "experts." + std::to_string(ids[i]);
     loadExperts(names);
     for (int i = 0; i < 10; ++i) {
@@ -467,7 +481,8 @@ public:
     std::array<uint16_t, width> embedding;
     tensor("tok_embeddings.weight", "BF16", {vocab, width})
         .read(token * sizeof(embedding), {reinterpret_cast<uint8_t *>(embedding.data()), sizeof(embedding)});
-    Row streams(3 * width), shortcut;
+    Row streams(3 * width);
+    Route route;
     for (int s = 0; s < 3; ++s) std::ranges::transform(embedding, streams.begin() + s * width, widenBfloat16);
     for (size_t i = 0; i < pattern.size(); ++i) {
       const char kind = pattern[i];
@@ -476,12 +491,17 @@ public:
       const auto branch = p + (mixer ? "attention" : "ffn");
       auto x = read(streams, branch + "_connection.reader", branch + "_norm");
       // The routed branch reads before the mixer, the shared branch after.
-      if (mixer && pattern[i + 1] == 'E')
-        shortcut = read(streams, p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm");
+      if (mixer) {
+        route = {};
+        if (pattern[i + 1] == 'E') {
+          route.prefix = p;
+          route.shortcut = read(streams, p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm");
+        }
+      }
       Row update;
       switch (kind) {
-      case 'M': update = gdp(p + "attention.", x, states[i]); break;
-      case '*': update = attention(p + "attention.", x, states[i]); break;
+      case 'M': update = gdp(p + "attention.", x, states[i], route); break;
+      case '*': update = attention(p + "attention.", x, states[i], route); break;
       case '-': {
         metal::CommandGraph graph(3);
         ffn(graph, p + "ffn.ffn", x, 12288);
@@ -489,7 +509,7 @@ public:
         update = result(width);
         break;
       }
-      case 'E': update = moe(p, x, shortcut); break;
+      case 'E': update = moe(p, x, route); break;
       }
       write(streams, update, branch + "_connection.writer");
       if (observe) observe(streams);
