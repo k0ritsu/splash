@@ -250,7 +250,7 @@ kernel void nano_gdp(device const float *x, device const float *params, device f
 }
 
 namespace nano_wy {
-// Reuse the idle attention scores as [head][row]. Convolution has
+// Reuse the idle expert input as [head][row]. Convolution has
 // already rounded K and Q to BF16. Keep their scales separate.
 struct Token {
   bfloat4 vectors[4][32]; // K0, K1, K2, Q
@@ -260,7 +260,7 @@ struct Token {
   float4 pairs;           // K0.K1, K0.K2, K1.K2
   float4 query;           // K0.Q, K1.Q, K2.Q
 };
-static_assert(24 * sizeof(Token) <= nano_layout::scores * sizeof(float), "GDP workspace");
+static_assert(24 * sizeof(Token) <= nano_layout::activation * sizeof(bfloat), "GDP workspace");
 
 inline float sum4(float4 a) { return (a.x + a.y) + (a.z + a.w); }
 }

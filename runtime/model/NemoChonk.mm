@@ -686,7 +686,10 @@ class Nano {
   void buildGraph(bool observe) {
     // Only the recurrent state and KV cache survive a layer boundary.
     params = storage(capacity * layout::parameters, "GDP parameters");
-    scores = storage(capacity * layout::scores, "attention scores");
+    // W2 consumes the last expert input before either mixer runs. Fast
+    // attention needs scores only for decode and tails shorter than 32.
+    const auto scoreFloats = (fast ? std::min(capacity, 31u) : capacity) * layout::scores;
+    scores = scoreFloats <= capacity * layout::activation / 2 ? expertInput : storage(scoreFloats, "attention scores");
     if (capacity > layout::rows) {
       const auto slots = mpp ? 2 * nano_grouped::capacity(capacity, 32) : nano_grouped::capacity(capacity, 8);
       groups = storage(slots * sizeof(nano_grouped::Group) / 4, "expert groups");
@@ -805,11 +808,11 @@ class Nano {
         d.threadgroups.x *= 8;
       } else if (name == "nano_gdp_prepare" && fast && rows >= 32) {
         name = "nano_gdp_wy_prepare";
-        d.buffers[1].buffer = scores;
+        d.buffers[1].buffer = expertInput;
         d.threadgroups = {24, 1, rows};
       } else if (name == "nano_gdp" && fast && rows >= 32) {
         name = "nano_gdp_wy";
-        d.buffers[1].buffer = scores;
+        d.buffers[1].buffer = expertInput;
         d.threadgroups.x = 24 * 16;
       } else if (name != "nano_conv" && name != "nano_gdp") {
         if (name == "nano_bank") name = "nano_bank_gemm";
