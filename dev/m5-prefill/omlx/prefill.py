@@ -194,8 +194,27 @@ if newer and os.getenv("M5_AB") == "1":
     from omlx.patches.m5_gather_qmm import apply_m5_gather_qmm_workaround
 
     stock = mx.gather_qmm
-    assert apply_m5_gather_qmm_workaround()
+    if not apply_m5_gather_qmm_workaround():
+        raise RuntimeError("oMLX gather workaround unavailable")
     custom = mx.gather_qmm
+    if os.getenv("M5_CODE_ONLY") == "1":
+        if repeat or len(ids) != 1024 or custom is stock:
+            raise RuntimeError(
+                "expected Code-1024 and two distinct gather implementations"
+            )
+        for run in range(3):
+            modes = [("stock", stock), ("custom", custom)]
+            if run % 2:
+                modes.reverse()
+            for variant, gather in modes:
+                mx.gather_qmm = gather
+                for i in range(-2, 9):
+                    if os.getenv("M5_CONTINUOUS") != "1":
+                        time.sleep(1.25)
+                    evaluate(1024, variant, f"{run}/{i}")
+            if run < 2:
+                time.sleep(10)
+        sys.exit(0)
     wy = gdp._use_wy
     assert wy(1, 1024, 24, 128, 64)
     for length in (1024, 4096):
