@@ -2,7 +2,6 @@
 
 #include "AwakeClock.hpp"
 #include "model/Bfloat16.hpp"
-#include "model/GgufPreparation.hpp"
 #include "model/SafetensorsCheckpoint.hpp"
 #include "model/SsdReaders.hpp"
 #include "ops/NanoGemv.hpp"
@@ -116,7 +115,7 @@ class Nano {
   metal::MetalBackend gpu;
   SafetensorsCheckpoint checkpoint;
   metal::MetalBuffer input, output;
-  std::unordered_map<std::string, ops::QuantizedSegment> matrices;
+  std::unordered_map<std::string, metal::MetalBuffer> matrices;
   std::unordered_map<std::string, Row> vectors;
   std::array<State, pattern.size()> states;
 
@@ -143,7 +142,8 @@ class Nano {
 
   struct Pending {
     std::string name;
-    ops::QuantizedSegment matrix;
+    metal::MetalBuffer matrix;
+    uint32_t n, k;
   };
   std::vector<Pending> pending;
   SsdReaders readers{10};
@@ -155,9 +155,9 @@ class Nano {
     const auto started = profile.now();
     auto schedule = [&](const std::string &name, uint32_t n, uint32_t k) {
       if (matrices.contains(name)) return;
-      const auto bytes = n * ops::QuantizedSegment::rowBytes(GGUF_FMT_MXFP4, k);
+      const auto bytes = uint64_t{n} * k / 32 * 17;
       auto buffer = gpu.allocateBuffer(bytes, metal::BufferStorage::Shared, name);
-      pending.push_back({name, ops::QuantizedSegment::rows(GGUF_FMT_MXFP4, n, k, std::move(buffer))});
+      pending.push_back({name, std::move(buffer), n, k});
       profile.loaded += bytes;
     };
     for (const auto &name : names) {
@@ -165,13 +165,11 @@ class Nano {
       schedule(name + ".w2", 768, 4096);
     }
     if (!pending.empty()) reads = readers.start(pending.size(), [this](size_t i) {
-      auto &[name, m] = pending[i];
-      const auto n = m.outputSize, k = m.inputSize;
-      const auto stride = ops::QuantizedSegment::rowBytes(m.formatId, k);
-      gguf::TensorRows rows{name, kQuantFormats[m.formatId].ggml_type, 0, n, stride};
-      rows.safetensors.codes = &tensor(name + ".weight", "U8", {n, k / 2});
-      rows.safetensors.scales = &tensor(name + ".weight_scale", "U8", {n, k / 32});
-      readRepackRows({m.formatId, n, k, 0, 0, 0, {rows}}, 0, n, static_cast<uint8_t *>(m.plane0.contents()));
+      auto &[name, matrix, n, k] = pending[i];
+      auto *bytes = static_cast<uint8_t *>(matrix.contents());
+      const size_t codes = size_t{n} * k / 2;
+      tensor(name + ".weight", "U8", {n, k / 2}).read(0, {bytes, codes});
+      tensor(name + ".weight_scale", "U8", {n, k / 32}).read(0, {bytes + codes, codes / 16});
     }, readers.readers());
     profile.load += profile.now() - started;
   }
@@ -183,15 +181,14 @@ class Nano {
     auto failure = reads->failure();
     reads.reset();
     if (failure) std::rethrow_exception(failure);
-    for (auto &[name, matrix] : pending) matrices.emplace(std::move(name), std::move(matrix));
+    for (auto &item : pending) matrices.emplace(std::move(item.name), std::move(item.matrix));
     pending.clear();
     profile.load += profile.now() - started;
   }
 
-  ops::QuantizedSegment load(const std::string &name, uint32_t n, uint32_t k, bool scaled) {
+  metal::MetalBuffer load(const std::string &name, uint32_t n, uint32_t k, bool scaled) {
     const auto started = profile.now();
-    const auto format = GGUF_FMT_BF16;
-    const auto stride = ops::QuantizedSegment::rowBytes(format, k);
+    const size_t stride = sizeof(uint16_t) * k;
     auto buffer = gpu.allocateBuffer(n * stride, metal::BufferStorage::Shared, name);
     auto *bytes = static_cast<uint8_t *>(buffer.contents());
     tensor(name + ".weight", "BF16", {n, k}).read(0, {bytes, n * stride});
@@ -207,7 +204,7 @@ class Nano {
     }
     profile.load += profile.now() - started;
     profile.loaded += n * stride;
-    return ops::QuantizedSegment::rows(format, n, k, std::move(buffer));
+    return buffer;
   }
 
   enum class Mode { BF16, MXFP8, Expert, Float };
@@ -224,7 +221,7 @@ class Nano {
     }
   }
 
-  const ops::QuantizedSegment &matrix(const std::string &name, uint32_t n, uint32_t k, Mode mode) {
+  const metal::MetalBuffer &matrix(const std::string &name, uint32_t n, uint32_t k, Mode mode) {
     if (mode == Mode::Expert) return matrices.at(name);
     auto it = matrices.find(name);
     if (it == matrices.end())
@@ -244,7 +241,7 @@ class Nano {
   void project(metal::CommandGraph &graph, const metal::MetalBuffer &x, const std::string &name,
                uint32_t n, Mode mode, uint32_t offset = 0) {
     auto y = gpu.view(output, offset * 4, n * 4);
-    ops::addNanoGemv(graph, x, matrix(name, n, x.sizeBytes() / 2, mode), y);
+    ops::addNanoGemv(graph, x, matrix(name, n, x.sizeBytes() / 2, mode), y, n, mode == Mode::Expert);
   }
 
   Row result(uint32_t n, uint32_t offset = 0, bool round = true) {

@@ -8,21 +8,18 @@ struct Eight {
   bfloat operator[](uint i) const { return as_type<bfloat2>(pairs[i / 2])[i % 2]; }
 };
 
-// A native MXFP4 block is one exponent and 16 bytes of paired codes.
-// Runs 0 and 1 take the low nibbles, 2 and 3 the high ones. Packed
-// loads allow the 17-byte stride without reading into the next block.
+// Each aligned word contains eight consecutive E2M1 codes. Four words
+// share one exponent in the scale plane following the packed codes.
 struct Codes {
-  uint2 packed;
+  uint packed;
   float scale;
-  static Codes load(device const uchar *block, uint run) {
-    const uint e = block[0];
-    const uint offset = 1 + (run & 1) * 8;
-    const auto p = reinterpret_cast<device const packed_uchar4 *>(block + offset);
-    const uint2 q = uint2(as_type<uint>(p[0]), as_type<uint>(p[1]));
-    return {(q >> ((run & 2) * 2)) & 0x0f0f0f0f, as_type<float>(e < 2 ? 0x00200000u << e : (e - 1) << 23)};
+  static Codes load(device const uchar *row, device const uchar *scales, uint run) {
+    const uint e = scales[run / 4];
+    return {reinterpret_cast<device const uint *>(row)[run],
+            as_type<float>(e < 2 ? 0x00200000u << e : (e - 1) << 23)};
   }
   float operator[](uint i) const {
-    const uchar code = as_type<uchar4>(packed[i / 4])[i % 4];
+    const uint code = (packed >> (4 * i)) & 15;
     return scale * float(kFP4Values[code]);
   }
 };
@@ -31,11 +28,11 @@ struct Codes {
 // split of the 64-input steps. Replicate x across the MMA rows so every
 // lane loads unconditionally. Only row zero contributes to the result.
 template <bool BF16>
-inline void project(device const Eight *x, device const uchar *w, device float2 *out, uint k, uint tile,
+inline void project(device const Eight *x, device const uchar *w, device float2 *out, uint k, uint tile, uint tiles,
                     uint sg, uint lane, threadgroup float2 *parts) {
   const auto l = sgmatrix::lane_map(lane);
   const uint steps = k / 64, first = sg * steps / 8, last = (sg + 1) * steps / 8;
-  const ulong stride = BF16 ? ulong(k) * 2 : ulong(k / 32) * 17;
+  const ulong stride = BF16 ? ulong(k) * 2 : ulong(k / 2);
   device const uchar *w0 = w + (tile * 8 + l.fn) * stride, *w1 = w0 + stride;
   float2 acc[2] = {float2(0), float2(0)};
   for (uint s = first; s < last; ++s) {
@@ -48,8 +45,8 @@ inline void project(device const Eight *x, device const uchar *w, device float2 
       for (uint j = 0; j < 8; ++j)
         sgmatrix::mma_acc<bfloat>(acc[j % 2], bfloat2(a[j], b[j]), bfloat2(u[j], v[j]));
     } else {
-      const uint block = run / 4 * 17;
-      const Codes c0 = Codes::load(w0 + block, run), c1 = Codes::load(w1 + block, run);
+      device const uchar *scales = w + tiles * 8 * stride + (tile * 8 + l.fn) * (k / 32);
+      const Codes c0 = Codes::load(w0, scales, run), c1 = Codes::load(w1, scales + k / 32, run);
 #pragma unroll
       for (uint j = 0; j < 8; ++j)
         sgmatrix::mma_acc<float>(acc[j % 2], float2(a[j], b[j]), float2(c0[j], c1[j]));
@@ -69,10 +66,10 @@ inline void project(device const Eight *x, device const uchar *w, device float2 
 #define NANO_GEMV(Name, BF16)                                                                                 \
   kernel void Name(device const nano_gemv::Eight *x [[buffer(0)]], device const uchar *w [[buffer(1)]],        \
                    device float2 *out [[buffer(2)]], constant uint &k [[buffer(3)]],                            \
-                   uint tile [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],     \
+                   uint tiles [[threadgroups_per_grid]], uint tile [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],     \
                    uint lane [[thread_index_in_simdgroup]]) {                                                 \
     threadgroup float2 parts[32];                                                                             \
-    nano_gemv::project<BF16>(x, w, out, k, tile, sg, lane, parts);                                             \
+    nano_gemv::project<BF16>(x, w, out, k, tile, tiles, sg, lane, parts);                                             \
   }
 NANO_GEMV(nano_gemv_bf16, true)
 NANO_GEMV(nano_gemv_mxfp4, false)
