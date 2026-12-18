@@ -1,5 +1,7 @@
 # NemoChonk Nano Preview on M5 Max
 
+For ordered reductions, MXFP4/MXFP8 unpacking and the 256K time breakdown, see the [Fast follow-up](../dev/m5-prefill/decode/ordered/README.md).
+
 For single-sequence Fast decode, measured bandwidth, DSA profiling and probability checks, see the [M5 Max decode study](../dev/m5-prefill/decode/README.md).
 
 For chunked DSA through 1M tokens see the [long-context results](../dev/m5-prefill/long/README.md).

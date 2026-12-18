@@ -1,0 +1,50 @@
+== pre ==
+nano wall=228.539 load=0.000 MiB=0.00 submit=228.538 gpu=225.207 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=219.969 load=0.000 MiB=0.00 submit=219.968 gpu=219.283 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=221.507 load=0.000 MiB=0.00 submit=221.506 gpu=220.786 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=225.610 load=0.000 MiB=0.00 submit=225.609 gpu=224.974 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=229.469 load=0.000 MiB=0.00 submit=229.468 gpu=228.799 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=227.973 load=0.000 MiB=0.00 submit=227.972 gpu=227.356 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=224.578 load=0.000 MiB=0.00 submit=224.577 gpu=223.954 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=229.819 load=0.000 MiB=0.00 submit=229.817 gpu=228.783 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=925 rows=512
+resident setup=4.446644 prefill=1.807775 tokens=4096
+nano wall=21.464 load=0.000 MiB=0.00 submit=21.462 gpu=20.331 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=773 rows=1
+prompt 4096 tokens, first token 6.254 s incl. load, decode 1 tokens in 0.022 s, Metal 53.78 GiB
+nano wall=222.571 load=0.000 MiB=0.00 submit=222.571 gpu=218.822 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=214.057 load=0.000 MiB=0.00 submit=214.057 gpu=213.391 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=216.038 load=0.000 MiB=0.00 submit=216.037 gpu=215.370 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=217.813 load=0.000 MiB=0.00 submit=217.812 gpu=217.186 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=220.956 load=0.000 MiB=0.00 submit=220.955 gpu=220.340 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=221.445 load=0.000 MiB=0.00 submit=221.444 gpu=220.870 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=218.351 load=0.000 MiB=0.00 submit=218.350 gpu=217.794 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=921 rows=512
+nano wall=223.129 load=0.000 MiB=0.00 submit=223.126 gpu=222.488 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=925 rows=512
+resident setup=4.502941 prefill=1.754697 tokens=4096
+nano wall=20.896 load=0.000 MiB=0.00 submit=20.895 gpu=19.954 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=773 rows=1
+prompt 4096 tokens, first token 6.258 s incl. load, decode 1 tokens in 0.021 s, Metal 53.78 GiB
+1263
+99344
+== final ==
+nano wall=223.799 load=0.000 MiB=0.00 submit=223.799 gpu=220.734 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=212.953 load=0.000 MiB=0.00 submit=212.951 gpu=212.229 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=214.899 load=0.000 MiB=0.00 submit=214.898 gpu=214.197 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=216.438 load=0.000 MiB=0.00 submit=216.438 gpu=215.763 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=220.288 load=0.000 MiB=0.00 submit=220.288 gpu=219.643 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=220.253 load=0.000 MiB=0.00 submit=220.252 gpu=219.531 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=217.139 load=0.000 MiB=0.00 submit=217.138 gpu=216.436 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=221.489 load=0.000 MiB=0.00 submit=221.487 gpu=220.840 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=933 rows=512
+resident setup=4.447261 prefill=1.747658 tokens=4096
+nano wall=20.858 load=0.000 MiB=0.00 submit=20.858 gpu=19.917 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=773 rows=1
+prompt 4096 tokens, first token 6.195 s incl. load, decode 1 tokens in 0.021 s, Metal 53.78 GiB
+nano wall=221.293 load=0.000 MiB=0.00 submit=221.292 gpu=217.626 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=213.883 load=0.000 MiB=0.00 submit=213.882 gpu=213.222 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=214.977 load=0.000 MiB=0.00 submit=214.976 gpu=214.392 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=216.698 load=0.000 MiB=0.00 submit=216.697 gpu=216.118 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=220.420 load=0.000 MiB=0.00 submit=220.419 gpu=219.715 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=220.566 load=0.000 MiB=0.00 submit=220.564 gpu=219.912 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=217.644 load=0.000 MiB=0.00 submit=217.643 gpu=217.024 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=929 rows=512
+nano wall=222.055 load=0.000 MiB=0.00 submit=222.051 gpu=221.414 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=933 rows=512
+resident setup=4.471621 prefill=1.747826 tokens=4096
+nano wall=20.848 load=0.000 MiB=0.00 submit=20.848 gpu=19.913 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1 dispatches=773 rows=1
+prompt 4096 tokens, first token 6.219 s incl. load, decode 1 tokens in 0.021 s, Metal 53.78 GiB
+1263
+99344
