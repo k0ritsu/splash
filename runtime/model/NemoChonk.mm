@@ -631,11 +631,16 @@ class Nano {
                std::array<uint32_t, 2>{n, quant}, {groups, 1, 1}, {256, 1, 1});
   }
 
-  void gpuRead(const std::string &reader, const std::string &normName, bool quant) {
+  std::array<float, 4> readerMix(const std::string &reader, bool quant) {
     const auto &logits = weights(reader + ".read_logit", 3);
     std::array<float, 4> mix{};
     for (int j = 0; j < 3; ++j) mix[j] = bf(sigmoid(logits[j]));
     mix[3] = float(quant);
+    return mix;
+  }
+
+  void gpuRead(const std::string &reader, const std::string &normName, bool quant) {
+    const auto mix = readerMix(reader, quant);
     decode.add("nano_read_norm", {streams, constant(normName + ".weight", width), input}, mix, {1, 1, 1});
   }
 
@@ -650,7 +655,8 @@ class Nano {
 
   // Adjacent projections consume the same activation and write consecutive
   // columns. Load their checkpoint rows directly into a single BF16 matrix.
-  void projectTogether(const std::string &p, std::initializer_list<std::pair<const char *, uint32_t>> parts) {
+  void projectTogether(const Buffer &source, const std::string &p,
+                       std::initializer_list<std::pair<const char *, uint32_t>> parts) {
     uint32_t rows = 0;
     for (const auto &part : parts) rows += part.second;
     auto packed = gpu.allocateBuffer(size_t(rows) * width * 2, metal::BufferStorage::Shared, p + "projections");
@@ -660,7 +666,7 @@ class Nano {
       tensor(p + name + ".weight", "BF16", {n, width}).read(0, {dst, bytes});
       dst += bytes;
     }
-    decode.add("nano_gemv_bf16", {input, packed, projectionRows(0, rows)}, uint32_t(width),
+    decode.add("nano_gemv_bf16", {source, packed, projectionRows(0, rows)}, uint32_t(width),
                {rows / 8, 1, 1}, {256, 1, 1});
   }
 
@@ -668,7 +674,7 @@ class Nano {
     const std::initializer_list<std::pair<const char *, uint32_t>> parts = {
         {"wq", 3072}, {"wk", 9216}, {"wv", 4608}, {"w_beta", 72}, {"w_decay", 24}, {"wo_gate", 1536}};
     if (fast) {
-      projectTogether(p, parts);
+      projectTogether(input, p, parts);
     } else {
       uint32_t offset = 0;
       for (auto [name, n] : parts) {
@@ -676,12 +682,16 @@ class Nano {
         offset += n;
       }
     }
-    uint32_t offset = 0;
+    // Q, K and V are contiguous and have identical convolution geometry.
+    constexpr uint32_t channels = 3072 + 9216 + 4608;
+    auto taps = storage(channels * 4, "QKV conv weights");
+    auto *dst = static_cast<float *>(taps.contents());
     for (auto [name, n] : {std::pair{"q", 3072u}, {"k", 9216u}, {"v", 4608u}}) {
-      decode.add("nano_conv", {projectionRows(offset, n), storage(n * 4, "conv history"),
-                               constant(p + name + "_conv1d.weight", n, 4), expTable, position}, {n / 256, 1, 1});
-      offset += n;
+      const auto &w = weights(p + name + "_conv1d.weight", n, 4);
+      dst = std::copy(w.begin(), w.end(), dst);
     }
+    decode.add("nano_conv", {output, storage(channels * 4, "conv history"), taps, expTable, position},
+               {channels / 256, 1, 1});
     // dt is BF16. Tabulate the host softplus and double exponential for
     // every possible input so recurrent decay never depends on GPU libm.
     auto decays = storage(24 * 65536, "GDP decay");
@@ -766,11 +776,20 @@ class Nano {
       const bool mixer = kind == 'M' || kind == '*';
       const std::string p = "layers." + std::to_string(kind == 'E' ? i - 1 : i) + ".";
       const auto branch = p + (mixer ? "attention" : "ffn");
-      if (mixer && pattern[i + 1] == 'E') {
-        gpuRead(p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm", false);
+      const bool quant = kind != 'M' && (kind != '*' || cacheRows <= topK);
+      const bool shortcut = mixer && pattern[i + 1] == 'E';
+      if (shortcut) {
         if (fast) {
-          projectTogether(p, {{"gate", 512}, {"routed_expert_down_proj", 768}});
+          // Both readers see the same residual. The latent replaces the
+          // shortcut only after gate/down, leaving the mixer input live.
+          const std::array mixes{readerMix(p + "shortcut_moe_reader", false),
+                                 readerMix(branch + "_connection.reader", quant)};
+          decode.add("nano_read_pair", {streams, constant(p + "shortcut_moe_pre_norm.weight", width),
+                                        constant(branch + "_norm.weight", width), expertInput, input},
+                     mixes, {2, 1, 1});
+          projectTogether(expertInput, p, {{"gate", 512}, {"routed_expert_down_proj", 768}});
         } else {
+          gpuRead(p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm", false);
           gpuProject(width, p + "gate", 512, Mode::BF16);
           gpuProject(width, p + "routed_expert_down_proj", 768, Mode::BF16, 512);
         }
@@ -778,7 +797,8 @@ class Nano {
                                   projectionRows(512, 768), expertInput, expertOutput, banks.at(p + "experts.w1"),
                                   banks.at(p + "experts.w2"), adaptive);
       }
-      gpuRead(branch + "_connection.reader", branch + "_norm", kind != 'M' && (kind != '*' || cacheRows <= topK));
+      if (!(fast && shortcut))
+        gpuRead(branch + "_connection.reader", branch + "_norm", quant);
       if (kind == 'M') {
         gpuGdp(p + "attention.");
       } else if (kind == '*') {
@@ -790,8 +810,13 @@ class Nano {
         activate(decode, hidden, false);
         gpuProject(hidden, f + ".w2", width, Mode::MXFP8);
         if (kind == 'E') {
-          ops::addNanoRoutedSum(decode, expertOutput, factors, scratch, adaptive);
-          gpuNorm(scratch, p + "routed_expert_norm", 768, 1, false);
+          if (fast) {
+            decode.add("nano_sum_norm_f32", {expertOutput, factors, constant(p + "routed_expert_norm.weight", 768),
+                                             input}, {1, 1, 1});
+          } else {
+            ops::addNanoRoutedSum(decode, expertOutput, factors, scratch, adaptive);
+            gpuNorm(scratch, p + "routed_expert_norm", 768, 1, false);
+          }
           gpuProject(768, p + "routed_expert_up_proj", width, Mode::BF16, 4096);
         }
       }
@@ -868,7 +893,7 @@ class Nano {
           }
           const uint32_t height = fp8 && !expand ? 64 : 128;
           extra.add(fp8 && !expand ? "nano_tensor_mxfp8" : "nano_tensor_bf16",
-                    {input, d.buffers[1].buffer, d.buffers[2].buffer},
+                    {d.buffers[0].buffer, d.buffers[1].buffer, d.buffers[2].buffer},
                     std::array<uint32_t, 4>{rows, n, k, 0}, {n / 64, (rows + height - 1) / height, 1}, {128, 1, 1});
           d = extra.dispatches().back();
         } else {
@@ -893,22 +918,17 @@ class Nano {
         d.threadgroups = {first ? 128u : w2, nano_grouped::capacity(rows, tile), 1};
         if (mpp) {
           d.threadsPerThreadgroup.x /= 4;
-          // The next reader overwrites input after W2. W1 can use it
-          // while all expert tiles are still gathering the latent.
-          d.buffers[first ? 2 : 0].buffer = input;
+          // Gate/down has retired. Reuse its projection storage for W1
+          // so the paired reader's mixer input survives both expert GEMMs.
+          d.buffers[first ? 2 : 0].buffer = fast ? output : input;
           if (!first && compactW2) {
             name = "nano_w2_fast";
             d.bytes.clear();
           }
         }
-      } else if (compactW2 && name == "nano_sum") {
-        // buildGraph always places the routed 768-channel RMSNorm here.
-        if (i + 1 >= body || work[i + 1].pipelineName != "nano_norm")
-          throw std::logic_error("expected routed expert normalization");
-        const auto &norm = work[++i];
-        extra.add("nano_sum_norm", {expertOutput, factors, norm.buffers[1].buffer, input},
-                  {1, 1, rows}, {256, 1, 1});
-        d = extra.dispatches().back();
+      } else if (compactW2 && name == "nano_sum_norm_f32") {
+        name = "nano_sum_norm";
+        d.threadgroups.z = rows;
       } else if (grouped && mpp && name == "nano_activation" &&
                  *static_cast<const uint32_t *>(d.bytes[0].data)) {
         continue;

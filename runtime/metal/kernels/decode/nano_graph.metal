@@ -73,11 +73,15 @@ kernel void nano_route(device const float *x, device const float *bias, device u
     ranks[j] = scores[j] + bias[j * 32 + lane];
   }
   for (uint i = 0; i < 10; ++i) {
-    uint best = 0;
-    for (uint j = 1; j < 16; ++j)
-      if (ranks[j] > ranks[best]) best = j;
-    const float top = simd_max(ranks[best]);
-    const uint id = simd_min(ranks[best] == top ? best * 32 + lane : 512u);
+    // Reduce values first, then recover the lowest tied index. This
+    // removes the indexed load from the loop-carried dependency.
+    float best = ranks[0];
+    for (uint j = 1; j < 16; ++j) best = max(best, ranks[j]);
+    const float top = simd_max(best);
+    uint index = 512;
+    for (uint j = 0; j < 16; ++j)
+      if (ranks[j] == top) index = min(index, j * 32 + lane);
+    const uint id = simd_min(index);
     // A malformed score must never turn the sentinel into a bank offset.
     if (id == 512 || top == -INFINITY) {
       if (lane < 10) {
@@ -87,9 +91,9 @@ kernel void nano_route(device const float *x, device const float *bias, device u
       }
       return;
     }
-    selected[i] = simd_shuffle(scores[best], ushort(id % 32));
+    selected[i] = simd_shuffle(scores[id / 32], ushort(id % 32));
     total += selected[i];
-    if (lane == id % 32) ranks[best] = -INFINITY;
+    if (lane == id % 32) ranks[id / 32] = -INFINITY;
     if (!lane) ids[i] = id;
   }
   if (lane < 10) factors[lane] = precise::divide(selected[lane], total) * 3.16f;
@@ -148,8 +152,14 @@ inline void normalize(threadgroup float *staged, device const float *w, device b
     float sum = 0;
     // GDP gates still carry FP32 values. Their host dot contracts
     // multiply-adds. For BF16 inputs the product is exact either way.
-#pragma unroll 32
-    for (uint i = 0; i < n; ++i) sum = fma(staged[i], staged[i], sum);
+#pragma unroll 128
+    for (uint i = 0; i < n; i += 4) {
+      const float4 v = reinterpret_cast<threadgroup float4 *>(staged)[i / 4];
+      sum = fma(v.x, v.x, sum);
+      sum = fma(v.y, v.y, sum);
+      sum = fma(v.z, v.z, sum);
+      sum = fma(v.w, v.w, sum);
+    }
     staged[n] = precise::divide(1.f, precise::sqrt(precise::divide(sum, float(n)) + 1e-5f));
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -161,19 +171,31 @@ inline void normalize(threadgroup float *staged, device const float *w, device b
 
 // Keep the ten FP32 FMAs in slot order and feed the rounded sum
 // directly into the same RMS reduction used by nano_norm.
-kernel void nano_sum_norm(device const bfloat *experts, device const float *factors,
-                          device const float *w, device bfloat *out,
-                          uint3 tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
-  const uint row = tile.z;
+template <typename T, uint Stride>
+inline void sum_norm(device const T *experts, device const float *factors, device const float *w,
+                     device bfloat *out, uint row, uint lane, threadgroup float *staged) {
   factors += row * nano_layout::routes;
-  experts += row * nano_layout::routes * 768;
-  threadgroup float staged[769];
+  experts += row * Stride;
   for (uint i = lane; i < 768; i += 256) {
     float sum = 0;
-    for (uint j = 0; j < nano_layout::routes; ++j) sum = fma(factors[j], float(experts[j * 768 + i]), sum);
+    for (uint j = 0; j < nano_layout::routes; ++j) sum = fma(factors[j], bf(float(experts[j * 768 + i])), sum);
     staged[i] = bf(sum);
   }
   normalize(staged, w, out + row * nano_layout::activation, 768, false, lane);
+}
+
+kernel void nano_sum_norm(device const bfloat *experts, device const float *factors,
+                          device const float *w, device bfloat *out,
+                          uint3 tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  alignas(16) threadgroup float staged[769];
+  sum_norm<bfloat, nano_layout::routes * 768>(experts, factors, w, out, tile.z, lane, staged);
+}
+
+kernel void nano_sum_norm_f32(device const float *experts, device const float *factors,
+                              device const float *w, device bfloat *out,
+                              uint3 tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  alignas(16) threadgroup float staged[769];
+  sum_norm<float, nano_layout::activation>(experts, factors, w, out, tile.z, lane, staged);
 }
 
 kernel void nano_norm(device const float *x, device const float *w, device bfloat *out, constant uint2 &params,
@@ -181,23 +203,34 @@ kernel void nano_norm(device const float *x, device const float *w, device bfloa
   const uint group = tile.x, row = tile.z;
   x += row * nano_layout::scratch;
   out += row * nano_layout::activation;
-  threadgroup float staged[769];
+  alignas(16) threadgroup float staged[769];
   const uint n = params.x, offset = group * n;
   for (uint i = lane; i < n; i += 256) staged[i] = x[offset + i];
   normalize(staged, w + offset, out + offset, n, params.y, lane);
 }
 
 // Read all three streams straight into the ordered RMS reduction.
-kernel void nano_read_norm(device const float *streams, device const float *w, device bfloat *out,
-                           constant float4 &mix, uint lane [[thread_index_in_threadgroup]],
-                           uint3 tile [[threadgroup_position_in_grid]]) {
-  const uint row = tile.z;
+inline void read_norm(device const float *streams, device const float *w, device bfloat *out,
+                      float4 mix, uint lane, uint row, threadgroup float *staged) {
   streams += row * nano_layout::streams;
   out += row * nano_layout::activation;
-  threadgroup float staged[3073];
   for (uint i = lane; i < 3072; i += 256)
     staged[i] = bf(streams[i] * mix.x + streams[3072 + i] * mix.y + streams[6144 + i] * mix.z);
   normalize(staged, w, out, 3072, mix.w != 0, lane);
+}
+
+kernel void nano_read_norm(device const float *streams, device const float *w, device bfloat *out,
+                           constant float4 &mix, uint lane [[thread_index_in_threadgroup]],
+                           uint3 tile [[threadgroup_position_in_grid]]) {
+  alignas(16) threadgroup float staged[3073];
+  read_norm(streams, w, out, mix, lane, tile.z, staged);
+}
+
+kernel void nano_read_pair(device const float *streams, device const float *shortcut, device const float *mixer,
+                           device bfloat *gate, device bfloat *input, constant float4 *mix,
+                           uint lane [[thread_index_in_threadgroup]], uint3 tile [[threadgroup_position_in_grid]]) {
+  alignas(16) threadgroup float staged[3073];
+  read_norm(streams, tile.x ? mixer : shortcut, tile.x ? input : gate, mix[tile.x], lane, tile.z, staged);
 }
 
 kernel void nano_conv(device float *x, device float4 *history, device const float4 *weights,
@@ -414,48 +447,74 @@ kernel void nano_scores(device const float *x, device const bfloat *cache, devic
   scores[h * 2048 + t] = score / 16.f;
 }
 
-// One group per head. The first SIMD group prepares the 64 probabilities
-// once for all 256 channels. Keep both sums in key order and round only
-// the numerator weights to BF16.
+// Compute all 64-key tile maxima first. A SIMD prefix maximum gives
+// exactly the running maxima of the ordered softmax. This lets all
+// probabilities and rescales run independently before the two sums.
 kernel void nano_attention(device const float *scores, device const bfloat *cache, device const uint *position,
                            device bfloat *out, device const float2 *table, device const uint *selected,
-                           uint3 tid [[thread_position_in_grid]],
-                           uint lane [[thread_index_in_threadgroup]]) {
-  const uint i = tid.x, row = tid.z;
-  scores += row * nano_layout::scores;
+                           uint3 tid [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  const uint i = tid.x, row = tid.z, sg = lane / 32, l = lane % 32;
+  scores += row * nano_layout::scores + (i / 256) * 2048;
   out += row * nano_layout::activation;
-  threadgroup float weights[64], scale, denominator;
+  threadgroup float weights[2048], peaks[32], scales[32];
   const uint visible = position[0] + row + 1, count = min(visible, 2048u);
-  scores += (i / 256) * 2048;
-  cache += 256 + lane;
-  float maximum = -INFINITY, total = 0, y = 0;
-  for (uint start = 0; start < count; start += 64) {
-    const uint n = min(64u, count - start);
-    if (lane < 32) {
-      const float lo = lane < n ? scores[start + lane] : -INFINITY;
-      const float hi = lane + 32 < n ? scores[start + lane + 32] : -INFINITY;
-      const float next = max(maximum, simd_max(max(lo, hi)));
-      if (!lane) scale = start ? exponential(maximum - next, table) : 0.f;
-      maximum = next;
-      weights[lane] = lane < n ? exponential(lo - maximum, table) : 0.f;
-      weights[lane + 32] = lane + 32 < n ? exponential(hi - maximum, table) : 0.f;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (!lane) {
-      total *= scale;
-#pragma unroll 16
-      for (uint j = 0; j < n; ++j) total += weights[j];
-      denominator = total;
-    }
-    y *= scale;
-#pragma unroll 16
-    for (uint j = 0; j < n; ++j) {
-      const uint key = visible <= 2048 ? start + j : selected[row * 2048 + start + j];
-      y += bf(weights[j]) * float(cache[key * 512]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint tiles = (count + 63) / 64;
+  for (uint t = sg; t < tiles; t += 8) {
+    const uint j = t * 64 + l;
+    const float a = j < count ? scores[j] : -INFINITY;
+    const float b = j + 32 < count ? scores[j + 32] : -INFINITY;
+    const float peak = simd_max(max(a, b));
+    if (!l) peaks[t] = peak;
   }
-  out[i] = mx(bf(precise::divide(y, denominator)));
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  float peak = l < tiles ? peaks[l] : -INFINITY;
+  for (ushort d = 1; d < 32; d *= 2) {
+    const float prev = simd_shuffle_up(peak, d);
+    if (l >= d) peak = max(prev, peak);
+  }
+  const float prev = simd_shuffle_up(peak, 1);
+  if (!sg && l < tiles) scales[l] = l ? exponential(prev - peak, table) : 0.f;
+  for (uint t = sg; t < tiles; t += 8) {
+    const float m = simd_shuffle(peak, ushort(t));
+    const uint j = t * 64 + l;
+    if (j < count) weights[j] = exponential(scores[j] - m, table);
+    if (j + 32 < count) weights[j + 32] = exponential(scores[j + 32] - m, table);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  cache += 256 + lane;
+  float y = 0, total = 0;
+  if (visible > 2048) {
+    // All sparse tiles are full. Load the chronological key indices
+    // in runs before issuing the dependent gathers.
+    auto keys = reinterpret_cast<device const uint4 *>(selected + row * 2048);
+    for (uint t = 0; t < 32; ++t) {
+      y *= scales[t];
+      total *= scales[t];
+#pragma unroll 8
+      for (uint j = 0; j < 16; ++j) {
+        const uint4 key = keys[t * 16 + j];
+#pragma unroll
+        for (uint k = 0; k < 4; ++k) {
+          const float w = weights[t * 64 + j * 4 + k];
+          total += w;
+          y += bf(w) * float(cache[key[k] * 512]);
+        }
+      }
+    }
+  } else {
+    for (uint t = 0; t < tiles; ++t) {
+      const uint start = t * 64, n = min(64u, count - start);
+      y *= scales[t];
+      total *= scales[t];
+#pragma unroll 32
+      for (uint j = 0; j < n; ++j) {
+        const float w = weights[start + j];
+        total += w;
+        y += bf(w) * float(cache[(start + j) * 512]);
+      }
+    }
+  }
+  out[i] = mx(bf(precise::divide(y, total)));
 }
 
 kernel void nano_snapshot(device const float *streams, device float *trace, uint3 tid [[thread_position_in_grid]]) {
