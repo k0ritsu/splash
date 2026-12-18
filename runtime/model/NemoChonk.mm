@@ -179,21 +179,41 @@ class Nano {
     }
   }
 
-  Row linear(const std::string &name, Row x, uint32_t n, Mode mode = Mode::BF16) {
+  const ops::QuantizedSegment &matrix(const std::string &name, uint32_t n, uint32_t k, Mode mode) {
     auto it = matrices.find(name);
     if (it == matrices.end())
-      it = matrices.emplace(name, load(name, n, x.size(), mode == Mode::Expert, mode == Mode::MXFP8)).first;
+      it = matrices.emplace(name, load(name, n, k, mode == Mode::Expert, mode == Mode::MXFP8)).first;
+    return it->second;
+  }
+
+  metal::MetalBuffer prepare(Row x, Mode mode, uint32_t offset = 0) {
     const auto started = profile.now();
     if (mode == Mode::Expert || mode == Mode::MXFP8) quantize(x);
-    std::ranges::transform(x, static_cast<uint16_t *>(input.contents()), roundBfloat16);
+    auto slice = gpu.view(input, offset * 2, x.size() * 2);
+    std::ranges::transform(x, static_cast<uint16_t *>(slice.contents()), roundBfloat16);
     profile.quant += profile.now() - started;
+    return slice;
+  }
+
+  void project(metal::CommandGraph &graph, const metal::MetalBuffer &x, const std::string &name,
+               uint32_t n, Mode mode, uint32_t offset = 0) {
+    auto y = gpu.view(output, offset * 4, n * 4);
+    ops::addGgufFloat(graph, x, matrix(name, n, x.sizeBytes() / 2, mode), y, 1, n, 0,
+                      ops::FloatOutput::Float32, ops::FloatTile::Simdgroup);
+  }
+
+  Row result(uint32_t n, uint32_t offset = 0, bool round = true) {
+    auto *y = static_cast<float *>(output.contents()) + offset;
+    Row row(y, y + n);
+    if (round) std::ranges::transform(row, row.begin(), bf);
+    return row;
+  }
+
+  Row linear(const std::string &name, Row x, uint32_t n, Mode mode = Mode::BF16) {
     metal::CommandGraph graph;
-    ops::addGgufFloat(graph, input, it->second, output, 1, n, 0, ops::FloatOutput::Float32, ops::FloatTile::Simdgroup);
+    project(graph, prepare(std::move(x), mode), name, n, mode);
     submit(graph, mode, n);
-    auto *y = static_cast<float *>(output.contents());
-    Row result(y, y + n);
-    if (mode != Mode::Float) std::ranges::transform(result, result.begin(), bf);
-    return result;
+    return result(n, 0, mode != Mode::Float);
   }
 
   Row read(View streams, const std::string &reader, const std::string &normalizer) {
@@ -313,8 +333,7 @@ class Nano {
     return linear(p + "wo", y, width, Mode::MXFP8);
   }
 
-  Row ffn(const std::string &p, const Row &x, int hidden, Mode mode) {
-    auto y = linear(p + ".w1", x, hidden, mode);
+  void activate(Row &y, Mode mode) {
     const auto started = profile.now();
     for (float &z : y) {
       float a = 16.f * std::tanh(std::max(z, 0.f) / 16.f);
@@ -322,6 +341,11 @@ class Nano {
       z = bf(a * a);
     }
     profile.activation += profile.now() - started;
+  }
+
+  Row ffn(const std::string &p, const Row &x, int hidden, Mode mode) {
+    auto y = linear(p + ".w1", x, hidden, mode);
+    activate(y, mode);
     return linear(p + ".w2", y, x.size(), mode);
   }
 
@@ -339,11 +363,27 @@ class Nano {
     float total = 0;
     for (int i = 0; i < 10; ++i) total += scores[ids[i]];
     auto latent = linear(p + "routed_expert_down_proj", shortcut, 768);
+    // All ten experts read the same quantized latent. Keep the two waves
+    // independent within each command, then sum in the original routing order.
+    std::array<std::string, 10> names;
+    metal::CommandGraph up(10), down(10);
+    auto common = prepare(std::move(latent), Mode::Expert);
+    for (int i = 0; i < 10; ++i) {
+      names[i] = p + "experts." + std::to_string(ids[i]);
+      project(up, common, names[i] + ".w1", 4096, Mode::Expert, i * 4096);
+    }
+    submit(up, Mode::Expert, 4096);
+    for (int i = 0; i < 10; ++i) {
+      auto y = result(4096, i * 4096);
+      activate(y, Mode::Expert);
+      auto x = prepare(std::move(y), Mode::Expert, i * 4096);
+      project(down, x, names[i] + ".w2", 768, Mode::Expert, i * 768);
+    }
+    submit(down, Mode::Expert, 768);
     Row sum(768);
     for (int i = 0; i < 10; ++i) {
-      const int id = ids[i];
-      auto y = ffn(p + "experts." + std::to_string(id), latent, 4096, Mode::Expert);
-      const float factor = scores[id] / total * 3.16f;
+      auto y = result(768, i * 768);
+      const float factor = scores[ids[i]] / total * 3.16f;
       for (int j = 0; j < 768; ++j) sum[j] += factor * y[j];
     }
     std::ranges::transform(sum, sum.begin(), bf);
@@ -357,7 +397,7 @@ class Nano {
 public:
   Nano(const std::filesystem::path &directory, const std::filesystem::path &library)
       : gpu(library.string()), checkpoint(directory),
-        input(gpu.allocateBuffer(12288 * 2, metal::BufferStorage::Shared, "activation")),
+        input(gpu.allocateBuffer(10 * 4096 * 2, metal::BufferStorage::Shared, "activation")),
         output(gpu.allocateBuffer(vocab * 4, metal::BufferStorage::Shared, "projection")) {}
 
   int step(int token, bool predict, const ObserveRow &observe) {
