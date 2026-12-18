@@ -4,7 +4,7 @@
 #include "model/Bfloat16.hpp"
 #include "model/GgufPreparation.hpp"
 #include "model/SafetensorsCheckpoint.hpp"
-#include "model/WeightImages.hpp"
+#include "model/SsdReaders.hpp"
 #include "ops/NanoGemv.hpp"
 #include "ops/NanoActivation.hpp"
 
@@ -141,15 +141,18 @@ class Nano {
     return vectors.emplace(name, std::move(values)).first->second;
   }
 
-  // Allocate on the submission thread. Workers only fill distinct buffers,
-  // and a failed batch never publishes a partially filled projection.
-  void loadExperts(const std::array<std::string, 10> &names) {
+  struct Pending {
+    std::string name;
+    ops::QuantizedSegment matrix;
+  };
+  std::vector<Pending> pending;
+  SsdReaders readers{10};
+  std::shared_ptr<SsdReaders::Batch> reads;
+
+  // Prepare only the ten selected experts. Workers fill disjoint buffers
+  // while the host computes the mixer and submits its output projection.
+  void startExperts(const std::array<std::string, 10> &names) {
     const auto started = profile.now();
-    struct Pending {
-      std::string name;
-      ops::QuantizedSegment matrix;
-    };
-    std::vector<Pending> pending;
     auto schedule = [&](const std::string &name, uint32_t n, uint32_t k) {
       if (matrices.contains(name)) return;
       const auto bytes = n * ops::QuantizedSegment::rowBytes(GGUF_FMT_MXFP4, k);
@@ -161,7 +164,7 @@ class Nano {
       schedule(name + ".w1", 4096, 768);
       schedule(name + ".w2", 768, 4096);
     }
-    parallelFor(pending.size(), [&](size_t i, unsigned) {
+    if (!pending.empty()) reads = readers.start(pending.size(), [this](size_t i) {
       auto &[name, m] = pending[i];
       const auto n = m.outputSize, k = m.inputSize;
       const auto stride = ops::QuantizedSegment::rowBytes(m.formatId, k);
@@ -169,8 +172,19 @@ class Nano {
       rows.safetensors.codes = &tensor(name + ".weight", "U8", {n, k / 2});
       rows.safetensors.scales = &tensor(name + ".weight_scale", "U8", {n, k / 32});
       readRepackRows({m.formatId, n, k, 0, 0, 0, {rows}}, 0, n, static_cast<uint8_t *>(m.plane0.contents()));
-    });
+    }, readers.readers());
+    profile.load += profile.now() - started;
+  }
+
+  void finishExperts() {
+    if (!reads) return;
+    const auto started = profile.now();
+    readers.finish(*reads);
+    auto failure = reads->failure();
+    reads.reset();
+    if (failure) std::rethrow_exception(failure);
     for (auto &[name, matrix] : pending) matrices.emplace(std::move(name), std::move(matrix));
+    pending.clear();
     profile.load += profile.now() - started;
   }
 
@@ -256,7 +270,9 @@ class Nano {
 
   struct Route {
     std::string prefix;
-    Row shortcut, scores, latent;
+    Row shortcut, latent;
+    std::array<std::string, 10> names;
+    std::array<float, 10> factors;
   };
 
   void mixerInputs(Route &route, const Row &x, Mode mode, std::initializer_list<Target> targets) {
@@ -274,7 +290,7 @@ class Nano {
       project(graph, shortcut, route.prefix + "gate", 512, Mode::BF16, offset);
       project(graph, shortcut, route.prefix + "routed_expert_down_proj", 768, Mode::BF16, offset + 512);
       submit(graph, mode, offset + 1280);
-      route.scores = result(512, offset, false);
+      selectExperts(route, result(512, offset, false));
       route.latent = result(768, offset + 512);
     } else {
       submit(graph, mode, offset);
@@ -423,8 +439,8 @@ class Nano {
     project(graph, gpu.view(input, 0, hidden * 2), p + ".w2", width, Mode::MXFP8);
   }
 
-  Row moe(const std::string &p, const Row &x, Route &route) {
-    auto &scores = route.scores;
+  void selectExperts(Route &route, Row scores) {
+    const auto &p = route.prefix;
     std::ranges::transform(scores, scores.begin(), sigmoid);
     const auto &bias = weights(p + "router_biases", 512);
     std::array<int, 512> ids;
@@ -436,13 +452,20 @@ class Nano {
     // Bias selects experts but does not enter their normalized weights.
     float total = 0;
     for (int i = 0; i < 10; ++i) total += scores[ids[i]];
+    for (int i = 0; i < 10; ++i) {
+      route.names[i] = p + "experts." + std::to_string(ids[i]);
+      route.factors[i] = scores[ids[i]] / total * 3.16f;
+    }
+    startExperts(route.names);
+  }
+
+  Row moe(const std::string &p, const Row &x, Route &route) {
     // The activation reuses the latent buffer after all ten readers finish.
     // Keep reduction on the host in the original routing order.
-    std::array<std::string, 10> names;
+    const auto &names = route.names;
     metal::CommandGraph graph(21);
     auto common = prepare(std::move(route.latent), Mode::Expert);
-    for (int i = 0; i < 10; ++i) names[i] = p + "experts." + std::to_string(ids[i]);
-    loadExperts(names);
+    finishExperts();
     for (int i = 0; i < 10; ++i) {
       project(graph, common, names[i] + ".w1", 4096, Mode::Expert, i * 4096);
     }
@@ -453,7 +476,7 @@ class Nano {
     Row sum(768);
     for (int i = 0; i < 10; ++i) {
       auto y = result(768, i * 768);
-      const float factor = scores[ids[i]] / total * 3.16f;
+      const float factor = route.factors[i];
       for (int j = 0; j < 768; ++j) sum[j] += factor * y[j];
     }
     std::ranges::transform(sum, sum.begin(), bf);
@@ -474,6 +497,10 @@ public:
       : gpu(library.string()), checkpoint(directory),
         input(gpu.allocateBuffer(10 * 4096 * 2, metal::BufferStorage::Shared, "activation")),
         output(gpu.allocateBuffer(vocab * 4, metal::BufferStorage::Shared, "projection")) {}
+
+  ~Nano() {
+    if (reads) readers.stop(*reads);
+  }
 
   int step(int token, bool predict, const ObserveRow &observe) {
     profile = {};
