@@ -1,0 +1,34 @@
+{
+  "macOS": "27.2.1",
+  "numpy": "2.5.2",
+  "seed": 42,
+  "shapes": {
+    "expert_w1": [
+      "layers.12.experts.0.w1",
+      4096,
+      768
+    ],
+    "expert_w2": [
+      "layers.12.experts.0.w2",
+      768,
+      4096
+    ],
+    "wq": [
+      "layers.5.attention.wq",
+      4096,
+      3072
+    ],
+    "ffn_w1": [
+      "layers.1.ffn.ffn.w1",
+      12288,
+      3072
+    ],
+    "ffn_w2": [
+      "layers.1.ffn.ffn.w2",
+      3072,
+      12288
+    ]
+  },
+  "samples": 11,
+  "metal": "Apple metal version 32023.928 (metalfe-32023.928.1)"
+}

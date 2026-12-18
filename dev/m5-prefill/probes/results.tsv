@@ -1,0 +1,247 @@
+# 27.2.1 26B131 Xcode 27.3 Build version 27C47 SDK 27.3
+# Apple metal version 32023.928 (metalfe-32023.928.1) -std=metal4.1 -mmacosx-version-min=27.0
+# Apple M5 Max (applegpu_g17s), Apple9=1 Apple10=1 Apple11=0 Metal4=1
+api	A	B	C	compile	link	load	function	pipeline	archive	width	max_threads	static_bytes	archs	air_symbol	diagnostic
+tensor	FP32	FP32	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f32_dv_f32_dv_f32_v2	-
+tensor	FP32	FP16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f32_dv_f16_dv_f32_v2	-
+tensor	FP32	BF16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f32_dv_b16_dv_f32_v2	-
+tensor	FP32	INT8	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f32_dv_i8_dv_f32_v2	-
+tensor	FP32	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP32	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP32	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP32	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP16	FP32	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_f32_dv_f32_v2	-
+tensor	FP16	FP16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_f16_dv_f32_v2	-
+tensor	FP16	BF16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_b16_dv_f32_v2	-
+tensor	FP16	INT8	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_i8_dv_f32_v2	-
+tensor	FP16	INT4	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_i4_dv_f32_v2	-
+tensor	FP16	E4M3	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp8e4m3_dv_f32_v2	-
+tensor	FP16	E5M2	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp8e5m2_dv_f32_v2	-
+tensor	FP16	E2M1	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp4e2m1_dv_f32_v2	-
+tensor	BF16	FP32	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_f32_dv_f32_v2	-
+tensor	BF16	FP16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_f16_dv_f32_v2	-
+tensor	BF16	BF16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_b16_dv_f32_v2	-
+tensor	BF16	INT8	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_i8_dv_f32_v2	-
+tensor	BF16	INT4	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_i4_dv_f32_v2	-
+tensor	BF16	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	BF16	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	BF16	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT8	FP32	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_i8_dv_f32_dv_f32_v2	-
+tensor	INT8	FP16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_i8_dv_f16_dv_f32_v2	-
+tensor	INT8	BF16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_i8_dv_b16_dv_f32_v2	-
+tensor	INT8	INT8	INT32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_i8_dv_i8_dv_i32_v2	-
+tensor	INT8	INT4	INT32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_i8_dv_i4_dv_i32_v2	-
+tensor	INT8	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT8	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT8	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT4	FP32	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT4	FP16	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT4	BF16	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT4	INT8	INT32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT4	INT4	INT32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT4	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT4	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	INT4	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E4M3	FP32	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E4M3	FP16	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E4M3	BF16	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E4M3	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E4M3	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E4M3	E4M3	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp8e4m3_dv_fp8e4m3_dv_f32_v2	-
+tensor	E4M3	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E4M3	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E5M2	FP32	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E5M2	FP16	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E5M2	BF16	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E5M2	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E5M2	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E5M2	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E5M2	E5M2	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp8e5m2_dv_fp8e5m2_dv_f32_v2	-
+tensor	E5M2	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	FP32	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	FP16	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	BF16	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	E2M1	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp4e2m1_dv_fp4e2m1_dv_f32_v2	-
+tensor	FP16	FP16	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_f16_dv_f16_v2	-
+tensor	FP16	FP16	BF16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP16	BF16	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_b16_dv_f16_v2	-
+tensor	FP16	BF16	BF16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_b16_dv_b16_v2	-
+tensor	BF16	FP16	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_f16_dv_f16_v2	-
+tensor	BF16	FP16	BF16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_f16_dv_b16_v2	-
+tensor	BF16	BF16	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	BF16	BF16	BF16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_b16_dv_b16_v2	-
+tensor	FP16	INT8	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_i8_dv_f16_v2	-
+tensor	BF16	INT8	BF16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_i8_dv_b16_v2	-
+tensor	FP16	INT4	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_i4_dv_f16_v2	-
+tensor	BF16	INT4	BF16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_b16_dv_i4_dv_b16_v2	-
+tensor	FP16	E4M3	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp8e4m3_dv_f16_v2	-
+tensor	BF16	E4M3	BF16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP16	E5M2	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp8e5m2_dv_f16_v2	-
+tensor	BF16	E5M2	BF16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP16	E2M1	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp4e2m1_dv_f16_v2	-
+tensor	BF16	E2M1	BF16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E4M3	E4M3	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp8e4m3_dv_fp8e4m3_dv_f16_v2	-
+tensor	E4M3	E5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E4M3	E2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E5M2	E4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E5M2	E5M2	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp8e5m2_dv_fp8e5m2_dv_f16_v2	-
+tensor	E5M2	E2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	E4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	E5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	E2M1	E2M1	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp4e2m1_dv_fp4e2m1_dv_f16_v2	-
+tensor	INT8	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	Integer operands without scale factors require an int32_t destination
+tensor	INT8	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	Integer operands without scale factors require an int32_t destination
+simd	FP32	FP32	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f32.v64f32.v64f32.v64f32	-
+simd	FP32	FP16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f32.v64f32.v64f16.v64f32	-
+simd	FP32	BF16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f32.v64f32.v64bf16.v64f32	-
+simd	FP32	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP32	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP32	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP32	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP32	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	FP32	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f32.v64f16.v64f32.v64f32	-
+simd	FP16	FP16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f32.v64f16.v64f16.v64f32	-
+simd	FP16	BF16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f32.v64f16.v64bf16.v64f32	-
+simd	FP16	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	FP32	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f32.v64bf16.v64f32.v64f32	-
+simd	BF16	FP16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f32.v64bf16.v64f16.v64f32	-
+simd	BF16	BF16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f32.v64bf16.v64bf16.v64f32	-
+simd	BF16	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	FP32	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	FP16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	BF16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	INT8	INT32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	INT4	INT32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT4	FP32	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT4	FP16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT4	BF16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT4	INT8	INT32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT4	INT4	INT32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT4	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT4	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT4	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	FP32	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	FP16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	BF16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	FP32	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	FP16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	BF16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	FP32	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	FP16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	BF16	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	E4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	E5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	E2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	FP16	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f16.v64f16.v64f16.v64f16	-
+simd	FP16	FP16	BF16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64bf16.v64f16.v64f16.v64bf16	-
+simd	FP16	BF16	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f16.v64f16.v64bf16.v64f16	-
+simd	FP16	BF16	BF16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64bf16.v64f16.v64bf16.v64bf16	-
+simd	BF16	FP16	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f16.v64bf16.v64f16.v64f16	-
+simd	BF16	FP16	BF16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64bf16.v64bf16.v64f16.v64bf16	-
+simd	BF16	BF16	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64f16.v64bf16.v64bf16.v64f16	-
+simd	BF16	BF16	BF16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	air.simdgroup_matrix_8x8_multiply_accumulate.v64bf16.v64bf16.v64bf16.v64bf16	-
+simd	FP16	INT8	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	INT8	BF16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	INT4	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	INT4	BF16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	E4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	E4M3	BF16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	E5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	E5M2	BF16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	FP16	E2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	BF16	E2M1	BF16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	E4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	E5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E4M3	E2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	E4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	E5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E5M2	E2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	E4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	E5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	E2M1	E2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	INT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+simd	INT8	INT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	invalid element type 'T' for 'simdgroup_matrix'
+tensor	MXE4M3	MXE4M3	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp8e4m3_dv_fp8e4m3_dv_f16_v2	-
+tensor	MXE4M3	MXE4M3	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp8e4m3_dv_fp8e4m3_dv_f32_v2	-
+tensor	MXE4M3	MXE5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE4M3	MXE5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE4M3	MXE2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE4M3	MXE2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE5M2	MXE4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE5M2	MXE4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE5M2	MXE5M2	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp8e5m2_dv_fp8e5m2_dv_f16_v2	-
+tensor	MXE5M2	MXE5M2	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp8e5m2_dv_fp8e5m2_dv_f32_v2	-
+tensor	MXE5M2	MXE2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE5M2	MXE2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE2M1	MXE4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE2M1	MXE4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE2M1	MXE5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE2M1	MXE5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXE2M1	MXE2M1	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp4e2m1_dv_fp4e2m1_dv_f16_v2	-
+tensor	MXE2M1	MXE2M1	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_fp4e2m1_dv_fp4e2m1_dv_f32_v2	-
+coop	MXE4M3	MXE4M3	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_cooperative_dv_fp8e4m3_dv_fp8e4m3_f16_v2	-
+coop	MXE4M3	MXE4M3	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_cooperative_dv_fp8e4m3_dv_fp8e4m3_f32_v2	-
+coop	MXE4M3	MXE5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE4M3	MXE5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE4M3	MXE2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE4M3	MXE2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE5M2	MXE4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE5M2	MXE4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE5M2	MXE5M2	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_cooperative_dv_fp8e5m2_dv_fp8e5m2_f16_v2	-
+coop	MXE5M2	MXE5M2	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_cooperative_dv_fp8e5m2_dv_fp8e5m2_f32_v2	-
+coop	MXE5M2	MXE2M1	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE5M2	MXE2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE2M1	MXE4M3	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE2M1	MXE4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE2M1	MXE5M2	FP16	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE2M1	MXE5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+coop	MXE2M1	MXE2M1	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_cooperative_dv_fp4e2m1_dv_fp4e2m1_f16_v2	-
+coop	MXE2M1	MXE2M1	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_cooperative_dv_fp4e2m1_dv_fp4e2m1_f32_v2	-
+coop	FP16	FP16	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_cooperative_dv_f16_dv_f16_f32_v2	-
+coop	INT8	INT4	INT32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_cooperative_dv_i8_dv_i4_i32_v2	-
+tensor	char	char	INT32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP16	MXE4M3	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp8e4m3_dv_f32_v2	-
+tensor	BF16	MXE4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP32	MXE4M3	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP16	MXE4M3	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp8e4m3_dv_f16_v2	-
+tensor	FP16	MXE5M2	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp8e5m2_dv_f32_v2	-
+tensor	BF16	MXE5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP32	MXE5M2	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP16	MXE5M2	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp8e5m2_dv_f16_v2	-
+tensor	FP16	MXE2M1	FP32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp4e2m1_dv_f32_v2	-
+tensor	BF16	MXE2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP32	MXE2M1	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	FP16	MXE2M1	FP16	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_f16_dv_fp4e2m1_dv_f16_v2	-
+tensor	MXINT8	MXINT8	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXINT8	MXINT8	INT32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_i8_dv_i8_dv_i32_v2	-
+tensor	char	INT8	INT32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXINT8	MXINT4	FP32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type
+tensor	MXINT8	MXINT4	INT32	ok	ok	ok	ok	ok	ok	32	1024	0	air64_v29 applegpu_g17s	__tensorops_impl_matmul2d_op_run_dv_i8_dv_i4_dv_i32_v2	-
+tensor	char	INT4	INT32	fail	-	-	-	-	-	-	-	-	-	-	Unsupported type

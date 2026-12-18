@@ -1,0 +1,18 @@
+{"code_sha256": "59f6ec70e0b687ec49463dda575322348d7efe0d0770e69ff37b0e3ec6907aa1", "ids_sha256": "b2997bb9d8dc2d2c495badb7a97ae492daf0642322bd887de65b79fd9b503953"}
+{"device": {"resource_limit": 499000, "max_buffer_length": 86586540032, "architecture": "applegpu_g17s", "memory_size": 137438953472, "max_recommended_working_set_size": 115448725504, "device_name": "Apple M5 Max"}, "mlx": "0.32.5", "mlx_lm": "0.32.3.dev8+g0d4d3d04f", "tokens": 1024}
+{"active_gb": 57.912476548}
+{"engine": "mlx", "length": 1024, "step": 1024, "mode": "newer", "run": "warmup", "seconds": 1.790366832865402, "tps": 571.9498268190847, "token": 9178, "peak_gb": 62.963151848}
+{"engine": "mlx", "length": 1024, "step": 1024, "mode": "newer", "run": 0, "seconds": 0.38950295792892575, "tps": 2628.99158826633, "token": 9178, "peak_gb": 62.963151848}
+{"engine": "mlx", "length": 1024, "step": 1024, "mode": "newer", "run": 1, "seconds": 0.3771621671039611, "tps": 2715.0125047344536, "token": 9178, "peak_gb": 62.963151848}
+{"engine": "mlx", "length": 1024, "step": 1024, "mode": "newer", "run": 2, "seconds": 0.4283062079921365, "tps": 2390.812883148311, "token": 9178, "peak_gb": 62.963151848}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "newer", "run": "warmup", "seconds": 1.5681570831220597, "tps": 2611.983228010062, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "newer", "run": 0, "seconds": 1.474219457944855, "tps": 2778.4194394707383, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "newer", "run": 1, "seconds": 1.445996708003804, "tps": 2832.6482192718963, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "newer", "run": 2, "seconds": 1.4621641249395907, "tps": 2801.327108315714, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "fallback", "run": "warmup", "seconds": 1.8986188750714064, "tps": 2157.3576739280816, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "fallback", "run": 0, "seconds": 1.8324451250955462, "tps": 2235.2647530366994, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "fallback", "run": 1, "seconds": 1.87585962517187, "tps": 2183.5322563780414, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "fallback", "run": 2, "seconds": 1.862735457951203, "tps": 2198.916643002616, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "recheck", "run": 0, "seconds": 1.4205568339675665, "tps": 2883.3763648582876, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "recheck", "run": 1, "seconds": 1.3892435419838876, "tps": 2948.367133778985, "token": 1263, "peak_gb": 66.937185214}
+{"engine": "mlx", "length": 4096, "step": 4096, "mode": "recheck", "run": 2, "seconds": 1.3958118329755962, "tps": 2934.492961897403, "token": 1263, "peak_gb": 66.937185214}
