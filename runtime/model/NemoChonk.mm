@@ -162,10 +162,10 @@ class Nano {
   }
 
   void preload() {
-    expTable = gpu.allocateBuffer(40961 * 8, metal::BufferStorage::Shared, "exp high/low");
+    expTable = gpu.allocateBuffer(30001 * 8, metal::BufferStorage::Shared, "exp high/low");
     auto *table = static_cast<float *>(expTable.contents());
-    for (int i = -20480; i <= 20480; ++i) {
-      const double e = std::exp(i / 256.);
+    for (int i = -15000; i <= 15000; ++i) {
+      const double e = std::exp2(i / 128.);
       *table++ = float(e);
       *table++ = float(e - float(e));
     }
@@ -341,12 +341,9 @@ class Nano {
       auto shortcut = prepare(std::move(route.shortcut), Mode::BF16, width);
       project(graph, shortcut, route.prefix + "gate", 512, Mode::BF16, offset);
       project(graph, shortcut, route.prefix + "routed_expert_down_proj", 768, Mode::BF16, offset + 512);
-      if (!banks.empty()) routeGpu(graph, route.prefix, offset);
       submit(graph, mode, offset + 1280);
-      if (banks.empty()) {
-        selectExperts(route, result(512, offset, false));
-        route.latent = result(768, offset + 512);
-      }
+      selectExperts(route, result(512, offset, false));
+      route.latent = result(768, offset + 512);
     } else {
       submit(graph, mode, offset);
     }
@@ -528,24 +525,20 @@ class Nano {
   Row moe(const std::string &p, const Row &x, Route &route) {
     // The activation reuses the latent buffer after all ten readers finish.
     // Keep reduction on the host in the original routing order.
-    if (banks.empty()) {
-      const auto &names = route.names;
-      metal::CommandGraph graph(21);
-      auto common = prepare(std::move(route.latent), Mode::Expert);
-      finishExperts();
-      for (int i = 0; i < 10; ++i) {
-        project(graph, common, names[i] + ".w1", 4096, Mode::Expert, i * 4096);
-      }
-      activate(graph, 10 * 4096, true);
-      for (int i = 0; i < 10; ++i)
-        project(graph, gpu.view(input, i * 4096 * 2, 4096 * 2), names[i] + ".w2", 768, Mode::Expert, i * 768);
-      submit(graph, Mode::Expert, 768);
-    } else {
-      std::copy_n(static_cast<const float *>(factors.contents()), 10, route.factors.begin());
+    const auto &names = route.names;
+    metal::CommandGraph graph(21);
+    auto common = prepare(std::move(route.latent), Mode::Expert);
+    finishExperts();
+    for (int i = 0; i < 10; ++i) {
+      project(graph, common, names[i] + ".w1", 4096, Mode::Expert, i * 4096);
     }
+    activate(graph, 10 * 4096, true);
+    for (int i = 0; i < 10; ++i)
+      project(graph, gpu.view(input, i * 4096 * 2, 4096 * 2), names[i] + ".w2", 768, Mode::Expert, i * 768);
+    submit(graph, Mode::Expert, 768);
     Row sum(768);
     for (int i = 0; i < 10; ++i) {
-      const auto *y = static_cast<const float *>((banks.empty() ? output : expertOutput).contents()) + i * 768;
+      const auto *y = static_cast<const float *>(output.contents()) + i * 768;
       const float factor = route.factors[i];
       for (int j = 0; j < 768; ++j) sum[j] += factor * bf(y[j]);
     }
@@ -560,6 +553,165 @@ class Nano {
     auto shared = result(width);
     for (int j = 0; j < width; ++j) routed[j] += shared[j];
     return routed;
+  }
+
+  using Buffer = metal::MetalBuffer;
+  using Graph = metal::CommandGraph;
+  Graph decode{1200};
+  Buffer position, streams, scratch, trace;
+  uint32_t stepIndex = 0;
+  size_t body = 0;
+
+  Buffer storage(size_t count, const std::string &name) {
+    auto b = gpu.allocateBuffer(count * 4, metal::BufferStorage::Shared, name);
+    std::fill_n(static_cast<float *>(b.contents()), count, 0.f);
+    return b;
+  }
+
+  void gpuNorm(const Buffer &x, const std::string &name, uint32_t n, uint32_t groups, bool quant) {
+    decode.add("nano_norm", {x, constant(name + ".weight", n * groups), input},
+               std::array<uint32_t, 2>{n, quant}, {groups, 1, 1}, {256, 1, 1});
+  }
+
+  void gpuRead(const std::string &reader, const std::string &normName, bool quant) {
+    const auto &logits = weights(reader + ".read_logit", 3);
+    std::array<float, 4> mix{};
+    for (int j = 0; j < 3; ++j) mix[j] = bf(sigmoid(logits[j]));
+    decode.add("nano_read", {streams, scratch}, mix, {12, 1, 1});
+    gpuNorm(scratch, normName, width, 1, quant);
+  }
+
+  void gpuWrite(const std::string &writer, bool routed) {
+    const auto &gain = weights(writer + ".write_logit", 3);
+    const auto &forget = weights(writer + ".discount.retention_logit", 3);
+    std::array<std::array<float, 4>, 3> params{};
+    for (int j = 0; j < 3; ++j)
+      params[j] = {2.f * sigmoid(gain[j]), 1.f - .1f * sigmoid(-forget[j]), float(routed), 0};
+    decode.add("nano_write", {streams, output, gpu.view(output, 4096 * 4, width * 4)}, params, {36, 1, 1});
+  }
+
+  void gpuGdp(const std::string &p) {
+    auto x = gpu.view(input, 0, width * 2);
+    uint32_t offset = 0;
+    for (auto [name, n] : {std::pair{"wq", 3072u}, {"wk", 9216u}, {"wv", 4608u},
+                           {"w_beta", 72u}, {"w_decay", 24u}, {"wo_gate", 1536u}}) {
+      project(decode, x, p + name, n, Mode::BF16, offset);
+      offset += n;
+    }
+    offset = 0;
+    for (auto [name, n] : {std::pair{"q", 3072u}, {"k", 9216u}, {"v", 4608u}}) {
+      decode.add("nano_conv", {gpu.view(output, offset * 4, n * 4), storage(n * 4, "conv history"),
+                               constant(p + name + "_conv1d.weight", n, 4), expTable}, {n / 256, 1, 1});
+      offset += n;
+    }
+    // dt is BF16. Tabulate the host softplus and double exponential for
+    // every possible input so recurrent decay never depends on GPU libm.
+    auto decays = storage(24 * 65536, "GDP decay");
+    const auto &bias = weights(p + "decay.dt_bias", 24);
+    const auto &a = weights(p + "decay.A_log", 24);
+    parallelFor(24, [&](size_t h, unsigned) {
+      auto *dst = static_cast<float *>(decays.contents()) + h * 65536;
+      for (int i = 0; i < 65536; ++i) {
+        const float t = widenBfloat16(i) + bias[h];
+        dst[i] = std::exp(-std::exp(a[h]) * (t > 20 ? t : std::log1p(std::exp(t))));
+      }
+    });
+    auto params = storage(120, "GDP parameters");
+    decode.add("nano_gdp_prepare", {output, params, decays, expTable}, {3, 1, 1}, {32, 1, 1});
+    decode.add("nano_gdp", {output, params, storage(24 * 8192, "GDP state"), scratch, expTable},
+               {48, 1, 1}, {32, 1, 1});
+    gpuNorm(scratch, p + "o_norm", 64, 24, false);
+    project(decode, gpu.view(input, 0, 1536 * 2), p + "wo", width, Mode::BF16);
+  }
+
+  void gpuAttention(const std::string &p) {
+    auto x = gpu.view(input, 0, width * 2);
+    project(decode, x, p + "wq", 4096, Mode::MXFP8);
+    project(decode, x, p + "wk", 256, Mode::MXFP8, 4096);
+    project(decode, x, p + "wv", 256, Mode::MXFP8, 4352);
+    auto cache = storage(context * 512, "KV cache");
+    auto scores = storage(context * 16, "attention scores");
+    decode.add("nano_kv", {output, cache, position}, {4, 1, 1}, {128, 1, 1});
+    decode.add("nano_scores", {output, cache, position, scores}, {context / 16, 1, 1});
+    decode.add("nano_attention", {scores, cache, position, input, expTable}, {16, 1, 1});
+    project(decode, gpu.view(input, 0, 4096 * 2), p + "wo", width, Mode::MXFP8);
+  }
+
+  void buildGraph(bool observe) {
+    position = storage(2, "token and position");
+    streams = storage(3 * width, "residuals");
+    scratch = storage(width, "normalization");
+    if (observe) trace = storage(3 * width * pattern.size(), "trace");
+    decode.add("nano_embed", {embeddings, position, streams}, {36, 1, 1});
+    auto x = gpu.view(input, 0, width * 2);
+    for (size_t i = 0; i < pattern.size(); ++i) {
+      const char kind = pattern[i];
+      const bool mixer = kind == 'M' || kind == '*';
+      const std::string p = "layers." + std::to_string(kind == 'E' ? i - 1 : i) + ".";
+      const auto branch = p + (mixer ? "attention" : "ffn");
+      if (mixer && pattern[i + 1] == 'E') {
+        gpuRead(p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm", false);
+        project(decode, x, p + "gate", 512, Mode::BF16);
+        project(decode, x, p + "routed_expert_down_proj", 768, Mode::BF16, 512);
+        routeGpu(decode, p, 0);
+      }
+      gpuRead(branch + "_connection.reader", branch + "_norm", kind != 'M');
+      if (kind == 'M') {
+        gpuGdp(p + "attention.");
+      } else if (kind == '*') {
+        gpuAttention(p + "attention.");
+      } else {
+        const auto f = p + (kind == 'E' ? "shared_experts" : "ffn.ffn");
+        const uint32_t hidden = kind == 'E' ? 4096 : 12288;
+        project(decode, x, f + ".w1", hidden, Mode::MXFP8);
+        activate(decode, hidden, false);
+        project(decode, gpu.view(input, 0, hidden * 2), f + ".w2", width, Mode::MXFP8);
+        if (kind == 'E') {
+          decode.add("nano_sum", {expertOutput, factors, scratch}, {3, 1, 1});
+          gpuNorm(scratch, p + "routed_expert_norm", 768, 1, false);
+          project(decode, gpu.view(input, 0, 768 * 2), p + "routed_expert_up_proj", width, Mode::BF16, 4096);
+        }
+      }
+      gpuWrite(branch + "_connection.writer", kind == 'E');
+      if (observe)
+        decode.add("nano_snapshot", {streams, gpu.view(trace, i * width * 12, width * 12)}, {36, 1, 1});
+    }
+    body = decode.dispatches().size();
+    gpuRead("wide_residual_readout", "norm", false);
+    project(decode, x, "output", vocab, Mode::Float);
+    checkpoint.checkUnchanged();
+  }
+
+  int gpuStep(int token, bool predict, const ObserveRow &observe) {
+    if (!body) buildGraph(bool(observe));
+    auto *args = static_cast<uint32_t *>(position.contents());
+    args[0] = token;
+    args[1] = stepIndex++;
+    const auto work = decode.dispatches();
+    const auto started = profile.now();
+    const auto timing = gpu.submitCommandAsync(predict || observe ? work : work.first(body)).wait();
+    profile.submit = profile.now() - started;
+    profile.commands = 1;
+    profile.dispatches = predict || observe ? work.size() : body;
+    profile.gpu = timing.gpuSeconds * 1000;
+    if (observe) {
+      auto *rows = static_cast<const float *>(trace.contents());
+      for (size_t i = 0; i < pattern.size(); ++i) observe({rows + i * width * 3, width * 3});
+      Row normed(width);
+      std::transform(static_cast<const uint16_t *>(input.contents()),
+                     static_cast<const uint16_t *>(input.contents()) + width, normed.begin(), widenBfloat16);
+      observe(normed);
+    }
+    int next = -1;
+    if (predict || observe) {
+      View logits(static_cast<const float *>(output.contents()), vocab);
+      if (!std::ranges::all_of(logits, [](float v) { return std::isfinite(v); }))
+        throw std::runtime_error("non-finite output logits");
+      if (observe) observe(logits);
+      next = std::ranges::max_element(logits) - logits.begin();
+    }
+    profile.report();
+    return next;
   }
 
 public:
@@ -577,12 +729,10 @@ public:
   int step(int token, bool predict, const ObserveRow &observe) {
     profile = {};
     profile.start = profile.now();
+    if (!banks.empty()) return gpuStep(token, predict, observe);
     std::array<uint16_t, width> embedding;
-    if (!banks.empty())
-      std::copy_n(static_cast<const uint16_t *>(embeddings.contents()) + size_t(token) * width, width, embedding.begin());
-    else
-      tensor("tok_embeddings.weight", "BF16", {vocab, width})
-          .read(token * sizeof(embedding), {reinterpret_cast<uint8_t *>(embedding.data()), sizeof(embedding)});
+    tensor("tok_embeddings.weight", "BF16", {vocab, width})
+        .read(token * sizeof(embedding), {reinterpret_cast<uint8_t *>(embedding.data()), sizeof(embedding)});
     Row streams(3 * width);
     Route route;
     for (int s = 0; s < 3; ++s) std::ranges::transform(embedding, streams.begin() + s * width, widenBfloat16);
@@ -616,7 +766,7 @@ public:
       write(streams, update, branch + "_connection.writer");
       if (observe) observe(streams);
     }
-    if (banks.empty()) checkpoint.checkUnchanged();
+    checkpoint.checkUnchanged();
     if (!predict && !observe) {
       profile.report();
       return -1;

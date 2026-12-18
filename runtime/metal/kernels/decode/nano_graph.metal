@@ -3,15 +3,21 @@ using namespace metal;
 #pragma clang fp reassociate(off)
 #pragma clang fp contract(off)
 
-// Reduce to |r| <= 1/512. Include the low part of exp(base) before
-// rounding the final sum, since even one ulp can change a routing weight.
+// Match the host expf reduction to 128 intervals per octave. A plain
+// precise::exp can shift a router score by one ulp. Split the base and
+// remainder so the final addition rounds only once at FP32 precision.
 inline float exponential(float x, device const float2 *table) {
   if (abs(x) > 80.f) return precise::exp(x);
-  const float base = rint(x * 256.f);
-  const float2 e = table[int(base) + 20480];
-  const float r = x - base / 256.f;
-  const float tail = fma(r, fma(r, fma(r, 1.f / 24, 1.f / 6), .5f), 1.f);
-  return e.x + fma(e.x, r * tail, e.y);
+  const float n = rint(x * (128.f / M_LN2_F));
+  const float2 e = table[int(n) + 15000];
+  const float r = fma(-n, 0.0054152123630046844f, x);
+  const float low = n * 1.48801119e-11f;
+  // Quadratic approximation on [-ln(2)/256, ln(2)/256]. The first
+  // coefficient includes the linear term of the Chebyshev cubic.
+  const float tail = fma(r, fma(r, .5f, 9.163914e-7f), low);
+  const float prod = e.x * r;
+  const float err = fma(e.x, r, -prod) + fma(e.x, tail, e.y * r);
+  return e.x + (prod + (e.y + err));
 }
 inline float logistic(float v, device const float2 *table) {
   return precise::divide(1.f, 1.f + exponential(-v, table));
@@ -51,4 +57,150 @@ kernel void nano_route(device const float *x, device const float *bias, device u
     if (!lane) ids[i] = id;
   }
   if (lane < 10) factors[lane] = precise::divide(selected[lane], total) * 3.16f;
+}
+
+inline float bf(float x) { return float(bfloat(x)); }
+
+kernel void nano_embed(device const bfloat *embedding, device const uint *position, device float *streams,
+                       uint i [[thread_position_in_grid]]) {
+  streams[i] = float(embedding[position[0] * 3072 + i % 3072]);
+}
+
+kernel void nano_read(device const float *streams, device float *x, constant float4 &mix,
+                      uint i [[thread_position_in_grid]]) {
+  x[i] = bf(streams[i] * mix.x + streams[3072 + i] * mix.y + streams[6144 + i] * mix.z);
+}
+
+kernel void nano_write(device float *streams, device const float *x, device const float *extra,
+                       constant float4 *params, uint i [[thread_position_in_grid]]) {
+  const float4 p = params[i / 3072];
+  const float delta = bf(x[i % 3072]) + (p.z ? bf(extra[i % 3072]) : 0.f);
+  streams[i] = bf(fma(delta, p.x, streams[i] * p.y));
+}
+
+kernel void nano_sum(device const float *experts, device const float *factors, device float *x,
+                     uint i [[thread_position_in_grid]]) {
+  float sum = 0;
+  for (uint j = 0; j < 10; ++j) sum = fma(factors[j], bf(experts[j * 768 + i]), sum);
+  x[i] = bf(sum);
+}
+
+// Preserve the left-to-right FP32 norm. Stage inputs cooperatively,
+// then broadcast the scalar before the final block rounding.
+kernel void nano_norm(device const float *x, device const float *w, device bfloat *out, constant uint2 &params,
+                      uint group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  threadgroup float staged[3072];
+  const uint n = params.x, offset = group * n;
+  for (uint i = lane; i < n; i += 256) {
+    const float v = x[offset + i];
+    staged[i] = v;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (!lane) {
+    float sum = 0;
+    // GDP gates still carry FP32 values. Their host dot contracts
+    // multiply-adds. For BF16 inputs the product is exact either way.
+    for (uint i = 0; i < n; ++i) sum = fma(staged[i], staged[i], sum);
+    staged[0] = precise::divide(1.f, precise::sqrt(precise::divide(sum, float(n)) + 1e-5f));
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint i = lane; i < n; i += 256) {
+    const float y = bf(x[offset + i] * staged[0] * w[offset + i]);
+    out[offset + i] = params.y ? mx(y) : bfloat(y);
+  }
+}
+
+kernel void nano_conv(device float *x, device float4 *history, device const float4 *weights,
+                      device const float2 *table, uint i [[thread_position_in_grid]]) {
+  const float4 h = float4(history[i].yzw, bf(x[i])), w = weights[i];
+  history[i] = h;
+  const float y = h.x * w.x + h.y * w.y + h.z * w.z + h.w * w.w;
+  x[i] = bf(y * logistic(y, table));
+}
+
+// Mixer layout in floats: Q, three K, three V, beta, dt, gate.
+kernel void nano_gdp_prepare(device float *x, device float *params, device const float *decays,
+                             device const float2 *table, uint i [[thread_position_in_grid]]) {
+  device float *v = x + i * 128;
+  float sum = 0;
+  for (uint j = 0; j < 128; ++j) sum += v[j] * v[j];
+  const float inv = precise::divide(1.f, precise::sqrt((sum + 1e-6f) * (i < 24 ? 128.f : 1.f)));
+  if (i < 24) {
+    params[i] = inv;
+    params[96 + i] = decays[i * 65536 + as_type<ushort>(bfloat(x[16968 + i]))];
+  } else {
+    for (uint j = 0; j < 128; ++j) v[j] *= inv;
+    params[i] = logistic(bf(x[16896 + i - 24]), table);
+  }
+}
+
+kernel void nano_gdp(device const float *x, device const float *params, device float *state, device float *y,
+                     device const float2 *table, uint i [[thread_position_in_grid]]) {
+  const uint h = i / 64;
+  device float *m = state + h * 8192 + i % 64;
+  float values[128];
+  for (uint j = 0; j < 128; ++j) values[j] = m[j * 64] * params[96 + h];
+  for (uint t = h * 3; t < h * 3 + 3; ++t) {
+    device const float *key = x + 3072 + t * 128;
+    float sum = 0;
+    for (uint j = 0; j < 128; ++j) sum += values[j] * key[j];
+    const float delta = params[24 + t] * (x[12288 + t * 64 + i % 64] - sum);
+    for (uint j = 0; j < 128; ++j) values[j] = fma(delta, key[j], values[j]);
+  }
+  float response = 0;
+  for (uint j = 0; j < 128; ++j) {
+    m[j * 64] = values[j];
+    response += values[j] * x[h * 128 + j];
+  }
+  const float gate = bf(x[16992 + i]);
+  y[i] = bf(response * params[h]) * (gate * logistic(gate, table));
+}
+
+kernel void nano_kv(device const float *x, device float *cache, device const uint *position,
+                    uint i [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  threadgroup float peaks[4];
+  const float v = bf(x[4096 + i]);
+  const float peak = simd_max(abs(v));
+  if (!(lane % 32)) peaks[lane / 32] = peak;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  int e, a;
+  const float m = frexp(max(max(peaks[0], peaks[1]), max(peaks[2], peaks[3])), e);
+  frexp(v, a);
+  const int step = max(a - 4, e - 18 + int(m > .875f));
+  cache[position[1] * 512 + i] = ldexp(rint(ldexp(v, -step)), step);
+}
+
+kernel void nano_scores(device const float *x, device const float *cache, device const uint *position,
+                        device float *scores, uint i [[thread_position_in_grid]]) {
+  const uint t = i / 16, h = i % 16;
+  if (t > position[1]) return;
+  float score = 0;
+  for (uint j = 0; j < 256; ++j) score += bf(x[h * 256 + j]) * cache[t * 512 + j];
+  scores[h * 2048 + t] = score / 16.f;
+}
+
+kernel void nano_attention(device const float *scores, device const float *cache, device const uint *position,
+                           device bfloat *out, device const float2 *table, uint i [[thread_position_in_grid]]) {
+  const uint count = position[1] + 1;
+  scores += (i / 256) * 2048;
+  float maximum = -INFINITY, total = 0, y = 0;
+  for (uint start = 0; start < count; start += 64) {
+    const uint end = min(start + 64, count);
+    float next = maximum;
+    for (uint t = start; t < end; ++t) next = max(next, scores[t]);
+    const float rescale = start ? exponential(maximum - next, table) : 0.f;
+    total *= rescale;
+    y *= rescale;
+    maximum = next;
+    for (uint t = start; t < end; ++t) {
+      const float prob = exponential(scores[t] - maximum, table);
+      total += prob;
+      y += bf(prob) * cache[t * 512 + 256 + i % 256];
+    }
+  }
+  out[i] = mx(bf(precise::divide(y, total)));
+}
+
+kernel void nano_snapshot(device const float *streams, device float *trace, uint i [[thread_position_in_grid]]) {
+  trace[i] = streams[i];
 }
