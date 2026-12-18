@@ -360,6 +360,39 @@ kernel void nano_attention(device const float *scores, device const float *cache
   out[i] = mx(bf(precise::divide(y, denominator)));
 }
 
+// A SIMD group owns a head. Broadcast the two halves of each causal
+// weight block while accumulating eight independent output channels.
+kernel void nano_attention_simd(device const float *scores, device const float *cache, device const uint *position,
+                                device bfloat *out, device const float2 *table, uint3 tile [[threadgroup_position_in_grid]],
+                                uint lane [[thread_index_in_simdgroup]]) {
+  scores += tile.z * nano_layout::scores + tile.x * 2048;
+  out += tile.z * nano_layout::activation + tile.x * 256 + lane;
+  const uint count = position[0] + tile.z + 1;
+  cache += 256 + lane;
+  float maximum = -INFINITY, total = 0, y[8] = {};
+  for (uint start = 0; start < count; start += 64) {
+    const uint n = min(64u, count - start);
+    const float lo = lane < n ? scores[start + lane] : -INFINITY;
+    const float hi = lane + 32 < n ? scores[start + lane + 32] : -INFINITY;
+    const float next = max(maximum, simd_max(max(lo, hi)));
+    const float scale = start ? exponential(maximum - next, table) : 0.f;
+    maximum = next;
+    const float a = lane < n ? exponential(lo - maximum, table) : 0.f;
+    const float b = lane + 32 < n ? exponential(hi - maximum, table) : 0.f;
+    total = total * scale + simd_sum(a + b);
+#pragma unroll
+    for (ushort c = 0; c < 8; ++c) y[c] *= scale;
+#pragma unroll(4)
+    for (uint j = 0; j < n; ++j) {
+      const float w = simd_shuffle(bf(j < 32 ? a : b), ushort(j % 32));
+#pragma unroll
+      for (ushort c = 0; c < 8; ++c) y[c] += w * cache[(start + j) * 512 + c * 32];
+    }
+  }
+#pragma unroll
+  for (ushort c = 0; c < 8; ++c) out[c * 32] = mx(bf(precise::divide(y[c], total)));
+}
+
 kernel void nano_snapshot(device const float *streams, device float *trace, uint3 tid [[thread_position_in_grid]]) {
   const uint i = tid.x, row = tid.z;
   streams += row * nano_layout::streams;

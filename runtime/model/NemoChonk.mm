@@ -793,6 +793,10 @@ class Nano {
       } else if (grouped && mpp && name == "nano_activation" &&
                  *static_cast<const uint32_t *>(d.bytes[0].data)) {
         continue;
+      } else if (name == "nano_attention" && fast && rows >= 32) {
+        name = "nano_attention_simd";
+        d.threadsPerThreadgroup.x = 32;
+        d.threadgroups.z = rows;
       } else if (name == "nano_conv" && fast && rows >= 32) {
         name = "nano_conv_window";
         d.threadgroups.x *= 8;
