@@ -63,6 +63,11 @@ MACOS_MIN_VERSION := 26.4
 MACOS_TARGET_FLAG := -mmacosx-version-min=$(MACOS_MIN_VERSION)
 PROD_METALFLAGS := -std=metal4.0 -O3 -Wall -Wextra -Werror -Iruntime \
 	$(MACOS_TARGET_FLAG)
+# Metal 4.1 block-scaled TensorOps requires the entire metallib to target
+# macOS 27. Keep the 26.4 build on the measured BF16 expansion path.
+ifeq ($(MACOS_MIN_VERSION),27.0)
+$(METAL_BUILD)/decode/nano_tensor.air: PROD_METALFLAGS := $(subst -std=metal4.0,-std=metal4.1,$(PROD_METALFLAGS))
+endif
 ENGINE_CXXFLAGS := -std=c++20 -O3 -Wall -Wextra -Werror -Iruntime \
 	$(MACOS_TARGET_FLAG)
 ENGINE_OBJCXXFLAGS := $(ENGINE_CXXFLAGS) -fobjc-arc
