@@ -605,7 +605,7 @@ class Nano {
   Buffer params, scores, groups, indirect;
   uint32_t capacity = 1, window = 1, preparedRows = 0;
   size_t prefillBody = 0;
-  bool useTensor = false, mpp = false;
+  bool useTensor = false, mpp = false, fast = false;
   Buffer position, streams, scratch, trace, winner;
   uint32_t stepIndex = 0;
   size_t body = 0;
@@ -785,6 +785,9 @@ class Nano {
         d.indirectThreadgroups = {indirect, first ? 0u : 12u};
         d.threadgroups = {first ? 128u : w2, nano_grouped::capacity(rows, tile), 1};
         if (mpp) d.threadsPerThreadgroup.x /= 2;
+      } else if (name == "nano_gdp" && fast && rows >= 32) {
+        name = "nano_gdp_simd";
+        d.threadgroups.x = 24 * 64;
       } else if (name != "nano_conv" && name != "nano_gdp") {
         if (name == "nano_bank") name = "nano_bank_gemm";
         d.threadgroups.z = rows;
@@ -867,8 +870,9 @@ public:
         const auto value = std::getenv(key);
         return value && std::string_view(value) == "1";
       };
-      useTensor = enabled("SPLASH_NANO_TENSOR");
-      mpp = enabled("SPLASH_NANO_MPP");
+      fast = enabled("SPLASH_NANO_FAST");
+      useTensor = fast || enabled("SPLASH_NANO_TENSOR");
+      mpp = fast || enabled("SPLASH_NANO_MPP");
     }
     const uint32_t rows = capacity;
     input = storage(rows * layout::activation / 2, "activation");

@@ -227,6 +227,35 @@ kernel void nano_gdp(device const float *x, device const float *params, device f
   }
 }
 
+// One SIMD group per value channel. The three updates remain causal.
+// SIMD reduction changes dot-product order, so only the opt-in path uses it.
+kernel void nano_gdp_simd(device const float *x, device const float *params, device float *state, device float *y,
+                          device const float2 *table, device const uint *position,
+                          uint i [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  const uint h = i / 64;
+  device float *m = state + h * 8192 + i % 64 + lane * 4 * 64;
+  float4 v(m[0], m[64], m[128], m[192]);
+  for (uint row = 0; row < position[1]; ++row) {
+    v *= params[96 + h];
+    device const float4 *qk = reinterpret_cast<device const float4 *>(x) + lane;
+    for (uint t = h * 3; t < h * 3 + 3; ++t) {
+      const float4 key = qk[768 + t * 32];
+      const float sum = simd_sum(dot(v, key));
+      const float delta = params[24 + t] * (x[12288 + t * 64 + i % 64] - sum);
+      v = fma(float4(delta), key, v);
+    }
+    const float response = simd_sum(dot(v, qk[h * 32]));
+    if (!lane) {
+      const float gate = bf(x[16992 + i]);
+      y[i] = bf(response * params[h]) * (gate * logistic(gate, table));
+    }
+    x += nano_layout::projection;
+    params += nano_layout::parameters;
+    y += nano_layout::scratch;
+  }
+  for (uint j = 0; j < 4; ++j) m[j * 64] = v[j];
+}
+
 kernel void nano_kv(device const float *x, device float *cache, device const uint *position,
                     uint3 tid [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
   const uint i = tid.x, row = tid.z;
