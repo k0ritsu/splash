@@ -44,6 +44,12 @@ def rounded_integer(s, minimum):
 
 
 def adversarial():
+    # FP64 can lose the final unit just below the overflow midpoint.
+    limit = np.array([255 * 2.0**120, 2.0**119, -1.0])
+    counts = [0, 0]
+    direct, _ = fp64(np.ones((1, 3)), np.stack([limit, -limit]), counts)
+    np.testing.assert_array_equal(direct, [[0x7F7F, 0xFF7F]])
+    assert counts == [2, 2]
     rng = np.random.default_rng(20261218)
     k, n = 12288, 64
     x = np.zeros((4, 40960), dtype="u2")
@@ -76,17 +82,20 @@ def fp64(x, w, counts):
     ref = x.astype(float) @ w.astype(float).T
     exp = np.maximum(np.frexp(ref)[1] - 8, -133)
     rounded = np.ldexp(np.rint(np.ldexp(ref, -exp)), exp)
-    direct, legacy = bf16(rounded), bf16(ref)
+    with np.errstate(over="ignore"):
+        direct, legacy = bf16(rounded), bf16(ref)
     # Any binary64 addition tree of depth <= K has error <= gamma_K
     # times the absolute sum. Include double-rounding differences as well.
     k = x.shape[1]
     radius = (
         (k * k * 2.0**-52) * np.max(abs(x), axis=1)[:, None] * np.max(abs(w), axis=1)
     )
-    bits = direct << 16
+    bits = np.clip(direct & 0x7FFF, 1, 0x7F7F) << 16
     left = ((bits - 32768).view("f4")).astype(float)
     right = ((bits + 32768).view("f4")).astype(float)
-    near = np.minimum(abs(ref - left), abs(ref - right)) <= radius
+    near = (np.minimum(abs(abs(ref) - left), abs(abs(ref) - right)) <= radius) | (
+        (direct & 0x7FFF) >= 0x7F80
+    )
     for i, j in np.argwhere(near | (direct != legacy) | (rounded == 0)):
         result = exact(bf16(x[i]), bf16(w[j]))
         counts[0] += 1
