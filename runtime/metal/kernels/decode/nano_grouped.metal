@@ -110,12 +110,12 @@ kernel void nano_ordered8(device const nano_gemv::Eight *x, device const uchar *
 }
 
 // Gather BF16 activations and unpack MXFP4 directly into cooperative tensors.
-// One SIMD group per 16 columns of W1, four splits per 16 columns of W2.
+// One SIMD group per 16 columns of W1, four SIMD groups per W2 tile.
 kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device float *out,
                        device const Group *groups, constant uint &k, uint2 tile [[threadgroup_position_in_grid]],
-                       uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+                       uint sg [[simdgroup_index_in_threadgroup]]) {
   using namespace mpp::tensor_ops;
-  threadgroup float parts[4 * 256];
+
   constexpr auto desc = matmul2d_descriptor(16, 16, 32, false, true, false,
                                             matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<desc, execution_simdgroup> op;
@@ -124,12 +124,11 @@ kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device 
   auto c = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
   device const Group &g = groups[tile.y];
   auto w = bank + g.expert * bankBytes;
-  const uint col = k == 768 ? (tile.x * 2 + sg) * 16 : tile.x * 16;
-  const uint start = k == 768 ? 0 : sg * 1024, length = k == 768 ? 768 : 1024;
+  const uint col = (tile.x * (k == 768 ? 2 : 4) + sg) * 16;
 #pragma unroll
   for (ushort i = 0; i < c.get_capacity(); ++i) c[i] = 0.f;
 #pragma unroll(2)
-  for (uint s = start; s < start + length; s += 32) {
+  for (uint s = 0; s < k; s += 32) {
     // M5 packs four consecutive K values per lane in both cooperative inputs.
 #pragma unroll
     for (ushort i = 0; i < a.get_capacity(); i += 4) {
@@ -148,20 +147,11 @@ kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device 
     }
     op.run(a, b, c);
   }
-  if (k == 4096) {
-#pragma unroll
-    for (ushort i = 0; i < 8; ++i) parts[sg * 256 + i * 32 + lane] = c[i];
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (sg) return;
-  }
 #pragma unroll
   for (ushort i = 0; i < 8; ++i) {
     auto ic = c.get_multidimensional_index(i);
     if (uint(ic[1]) < g.count) {
-      float total = c[i];
-      if (k == 4096)
-        for (uint j = 1; j < 4; ++j) total += parts[j * 256 + i * 32 + lane];
-      out[outputOffset(g.routes[ic[1]], k) + col + ic[0]] = total;
+      out[outputOffset(g.routes[ic[1]], k) + col + ic[0]] = c[i];
     }
   }
 }
