@@ -110,51 +110,24 @@ kernel void nano_ordered8(device const nano_gemv::Eight *x, device const uchar *
   }
 }
 
-// Gather BF16 activations and unpack MXFP4 directly into cooperative tensors.
-// One SIMD group per 32 columns of W1, two SIMD groups per W2 tile.
-kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device float *out,
-                       device const Group *groups, constant uint &k, uint2 tile [[threadgroup_position_in_grid]],
-                       uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-  using namespace mpp::tensor_ops;
-
-  constexpr auto desc = matmul2d_descriptor(16, 32, 32, false, true, false,
-                                            matmul2d_descriptor::mode::multiply_accumulate);
-  matmul2d<desc, execution_simdgroup> op;
-  auto a = op.get_left_input_cooperative_tensor<bfloat, bfloat, float>();
-  auto b = op.get_right_input_cooperative_tensor<bfloat, bfloat, float>();
-  auto c = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
-  device const Group &g = groups[tile.y];
-  auto w = bank + g.expert * bankBytes;
-  const uint col = (tile.x * (k == 768 ? 1 : 2) + sg) * 32;
+template <class A>
+inline void loadExpert(thread A &a, device const bfloat *x, device const Group &g, uint k, uint s) {
+  // M5 packs four consecutive K values per lane in both cooperative inputs.
 #pragma unroll
-  for (ushort i = 0; i < c.get_capacity(); ++i) c[i] = 0.f;
-#pragma unroll(2)
-  for (uint s = 0; s < k; s += 32) {
-    // M5 packs four consecutive K values per lane in both cooperative inputs.
+  for (ushort i = 0; i < a.get_capacity(); i += 4) {
+    auto ia = a.get_multidimensional_index(i);
+    const uint route = uint(ia[1]) < g.count ? g.routes[ia[1]] : 0;
+    const auto values = *reinterpret_cast<device const bfloat4 *>(x + inputOffset(route, k) + s + ia[0]);
 #pragma unroll
-    for (ushort i = 0; i < a.get_capacity(); i += 4) {
-      auto ia = a.get_multidimensional_index(i);
-      const uint route = uint(ia[1]) < g.count ? g.routes[ia[1]] : 0;
-      const auto values = *reinterpret_cast<device const bfloat4 *>(x + inputOffset(route, k) + s + ia[0]);
-#pragma unroll
-      for (ushort t = 0; t < 4; ++t) a[i + t] = values[t];
-    }
-#pragma unroll
-    for (ushort i = 0; i < b.get_capacity(); i += 4) {
-      auto ib = b.get_multidimensional_index(i);
-      const uint row = col + ib[1], j = s + ib[0];
-      auto codes = nano_gemv::Codes::load(w + row * (k / 2), w + 4096 * 768 / 2 + row * (k / 32), j / 8);
-      codes.packed >>= 4 * (j % 8);
-#pragma unroll
-      for (ushort t = 0; t < 4; ++t) {
-        b[i + t] = bfloat(codes[t]);
-      }
-    }
-    op.run(a, b, c);
+    for (ushort t = 0; t < 4; ++t) a[i + t] = values[t];
   }
+}
+
+template <class C>
+inline void storeExpert(thread C &c, device float *out, device const Group &g, uint k,
+                        uint col, uint lane, threadgroup float *tileValues) {
   // W1 owns exactly one quantization block per route. Reorder the
   // cooperative fragment locally before computing its SIMD maximum.
-  threadgroup float tileValues[16 * 32];
   if (k == 768) {
 #pragma unroll
     for (ushort i = 0; i < c.get_capacity(); ++i) {
@@ -174,4 +147,70 @@ kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device 
       out[outputOffset(g.routes[ic[1]], k) + col + ic[0]] = c[i];
     }
   }
+}
+
+// Share one expanded MXFP4 fragment between two independent 16-row
+// products. Singletons retain the same 16x32 shape and K traversal.
+template <ushort Tiles>
+inline void expertTiles(device const bfloat *x, device const uchar *w, device float *out,
+                        device const Group *groups, uint k, uint col, uint lane, threadgroup float *tileValues) {
+  using namespace mpp::tensor_ops;
+
+  constexpr auto desc = matmul2d_descriptor(16, 32, 32, false, true, false,
+                                            matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroup> op;
+  auto a = op.get_left_input_cooperative_tensor<bfloat, bfloat, float>();
+  auto b = op.get_right_input_cooperative_tensor<bfloat, bfloat, float>();
+  auto c0 = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
+  auto c1 = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
+#pragma unroll
+  for (ushort i = 0; i < c0.get_capacity(); ++i) {
+    c0[i] = 0.f;
+    if constexpr (Tiles == 2) c1[i] = 0.f;
+  }
+#pragma unroll(2)
+  for (uint s = 0; s < k; s += 32) {
+#pragma unroll
+    for (ushort i = 0; i < b.get_capacity(); i += 4) {
+      auto ib = b.get_multidimensional_index(i);
+      const uint row = col + ib[1], j = s + ib[0];
+      auto codes = nano_gemv::Codes::load(w + row * (k / 2), w + 4096 * 768 / 2 + row * (k / 32), j / 8);
+      codes.packed >>= 4 * (j % 8);
+#pragma unroll
+      for (ushort t = 0; t < 4; ++t) {
+        b[i + t] = bfloat(codes[t]);
+      }
+    }
+    loadExpert(a, x, groups[0], k, s);
+    op.run(a, b, c0);
+    if constexpr (Tiles == 2) {
+      loadExpert(a, x, groups[1], k, s);
+      op.run(a, b, c1);
+    }
+  }
+  storeExpert(c0, out, groups[0], k, col, lane, tileValues);
+  if constexpr (Tiles == 2) {
+    // All reads of the first activation block must finish before reuse.
+    if (k == 768) simdgroup_barrier(mem_flags::mem_threadgroup);
+    storeExpert(c1, out, groups[1], k, col, lane, tileValues);
+  }
+}
+
+kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device float *out,
+                       device const Group *groups, constant uint &k, uint2 tile [[threadgroup_position_in_grid]],
+                       uint2 grid [[threadgroups_per_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                       uint lane [[thread_index_in_simdgroup]]) {
+  // Pair adjacent grid rows only within an expert. The owner processes
+  // both route lists, including a possible partial second tile.
+  const uint peer = tile.y ^ 1u;
+  const uint expert = groups[tile.y].expert;
+  const bool pair = peer < grid.y && groups[peer].expert == expert;
+  if (pair && (tile.y & 1u)) return;
+  auto w = bank + expert * bankBytes;
+  const uint col = (tile.x * (k == 768 ? 1 : 2) + sg) * 32;
+  threadgroup float tileValues[16 * 32];
+  if (pair)
+    expertTiles<2>(x, w, out, groups + tile.y, k, col, lane, tileValues);
+  else
+    expertTiles<1>(x, w, out, groups + tile.y, k, col, lane, tileValues);
 }
