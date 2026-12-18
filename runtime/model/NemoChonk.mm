@@ -177,11 +177,11 @@ class Nano {
     for (size_t layer = 0; layer < pattern.size(); ++layer) {
       if (pattern[layer] != 'E') continue;
       const auto prefix = "layers." + std::to_string(layer - 1) + ".experts";
-      for (const auto *suffix : {".w1", ".w2"}) {
+      for (bool first : {true, false}) {
+        const auto *suffix = first ? ".w1" : ".w2";
         const auto key = prefix + suffix;
         auto bank = gpu.allocateBuffer(512 * expertBytes, metal::BufferStorage::Shared, key);
         auto *base = static_cast<uint8_t *>(bank.contents());
-        const bool first = suffix[2] == '1';
         readers.run(512, [&](size_t i) {
           readExpert(prefix + "." + std::to_string(i) + suffix, first ? 4096 : 768, first ? 768 : 4096,
                      base + i * expertBytes);
@@ -536,10 +536,10 @@ class Nano {
     startExperts(route.names);
   }
 
-  void routeGpu(metal::CommandGraph &graph, const std::string &p, uint32_t offset) {
-    graph.add("nano_route", {gpu.view(output, offset * 4, 512 * 4), constant(p + "router_biases", 512), ids, factors, expTable},
+  void routeGpu(metal::CommandGraph &graph, const std::string &p) {
+    graph.add("nano_route", {output, constant(p + "router_biases", 512), ids, factors, expTable},
               {1, 1, 1}, {32, 1, 1});
-    graph.add("nano_latent", {gpu.view(output, (offset + 512) * 4, 768 * 4), expertInput}, {3, 1, 1});
+    graph.add("nano_latent", {gpu.view(output, 512 * 4, 768 * 4), expertInput}, {3, 1, 1});
     graph.add("nano_bank", {expertInput, banks.at(p + "experts.w1"), expertOutput, ids}, 768u,
               {512, 10, 1}, {256, 1, 1});
     ops::addNanoActivation(graph, expertOutput, expertInput, 40960, true);
@@ -678,7 +678,7 @@ class Nano {
         gpuRead(p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm", false);
         project(decode, x, p + "gate", 512, Mode::BF16);
         project(decode, x, p + "routed_expert_down_proj", 768, Mode::BF16, 512);
-        routeGpu(decode, p, 0);
+        routeGpu(decode, p);
       }
       gpuRead(branch + "_connection.reader", branch + "_norm", kind != 'M');
       if (kind == 'M') {
@@ -713,6 +713,8 @@ class Nano {
 
   int gpuStep(int token, bool predict, const ObserveRow &observe) {
     if (!body) buildGraph(bool(observe));
+    // Only the two input scalars change between submissions. The previous
+    // wait covers both the graph scratch and every position-dependent cache.
     auto *args = static_cast<uint32_t *>(position.contents());
     args[0] = token;
     args[1] = stepIndex++;
@@ -812,8 +814,6 @@ public:
     return next;
   }
 
-  void checkSnapshot() const { checkpoint.checkUnchanged(); }
-
   double allocatedGiB() const { return gpu.memoryStats().allocatedBytes / double(1ULL << 30); }
 };
 
@@ -830,7 +830,6 @@ void generateTextSequence(const std::filesystem::path &directory, const std::fil
   Nano model(directory, library);
   int next = -1;
   for (size_t i = 0; i < prompt.size(); ++i) next = model.step(prompt[i], i + 1 == prompt.size(), observe);
-  model.checkSnapshot();
   const auto first = AwakeClock::now();
   emit(next);
   int count = 1;

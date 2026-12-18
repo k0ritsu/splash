@@ -7,7 +7,7 @@ using namespace metal;
 // precise::exp can shift a router score by one ulp. Split the base and
 // remainder so the final addition rounds only once at FP32 precision.
 inline float exponential(float x, device const float2 *table) {
-  if (abs(x) > 80.f) return precise::exp(x);
+  if ((as_type<uint>(x) & 0x7fffffffu) > as_type<uint>(80.f)) return precise::exp(x);
   const float n = rint(x * (128.f / M_LN2_F));
   const float2 e = table[int(n) + 15000];
   const float r = fma(-n, 0.0054152123630046844f, x);
@@ -51,6 +51,14 @@ kernel void nano_route(device const float *x, device const float *bias, device u
       if (ranks[j] > ranks[best]) best = j;
     const float top = simd_max(ranks[best]);
     const uint id = simd_min(ranks[best] == top ? best * 32 + lane : 512u);
+    // A malformed score must never turn the sentinel into a bank offset.
+    if (id == 512) {
+      if (lane < 10) {
+        ids[lane] = 0;
+        factors[lane] = as_type<float>(0x7fc00000u);
+      }
+      return;
+    }
     selected[i] = simd_shuffle(scores[best], ushort(id % 32));
     total += selected[i];
     if (lane == id % 32) ranks[best] = -INFINITY;
