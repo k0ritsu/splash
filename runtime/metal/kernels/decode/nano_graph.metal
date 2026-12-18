@@ -33,11 +33,29 @@ inline bfloat mx(float v) {
   return bfloat(ldexp(rint(ldexp(v, -step)), step));
 }
 
-kernel void nano_latent(device const float *x, device bfloat *y, uint3 tid [[thread_position_in_grid]]) {
+kernel void nano_latent(device const float *x, device bfloat *y, device uint *ids,
+                        uint3 tid [[thread_position_in_grid]], uint3 grid [[threadgroups_per_grid]]) {
   const uint i = tid.x, row = tid.z;
   x += row * nano_layout::projection;
   y += row * nano_layout::activation;
   y[i] = mx(float(bfloat(x[i])));
+  if (grid.z == 1 || i >= nano_layout::routes) return;
+
+  // Only the first occurrence of an expert launches useful MMA work.
+  // Each nibble is a token's output slot, or 15 if it did not select it.
+  const uint index = row * nano_layout::routes + i;
+  const uint expert = ids[index];
+  uint slots = 0xffffffffu;
+  for (uint j = 0; j < grid.z * nano_layout::routes; ++j) {
+    if (ids[j] != expert) continue;
+    if (j < index) {
+      slots = 0xffffffffu;
+      break;
+    }
+    const uint shift = (j / nano_layout::routes) * 4;
+    slots = (slots & ~(15u << shift)) | ((j % nano_layout::routes) << shift);
+  }
+  ids[nano_layout::rows * nano_layout::routes + index] = slots;
 }
 
 // Keep one candidate per lane per round of the selection. Bias affects
@@ -63,7 +81,8 @@ kernel void nano_route(device const float *x, device const float *bias, device u
     // A malformed score must never turn the sentinel into a bank offset.
     if (id == 512) {
       if (lane < 10) {
-        ids[lane] = 0;
+        // Keep ten distinct, in-range slots for the grouped projection.
+        ids[lane] = lane;
         factors[lane] = as_type<float>(0x7fc00000u);
       }
       return;

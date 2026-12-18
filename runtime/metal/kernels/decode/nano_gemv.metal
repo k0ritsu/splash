@@ -26,8 +26,8 @@ struct Codes {
 };
 
 // As in gguf_float::project, each of eight simdgroups takes a contiguous
-// split of the 64-input steps. Replicate x across the MMA rows so every
-// lane loads unconditionally. Only row zero contributes to the result.
+// split of the 64-input steps. GEMV replicates one input row and keeps
+// row zero. GEMM uses all eight rows with the same accumulation order.
 template <bool BF16, bool FP8 = false, bool Batch = false>
 inline void project(device const Eight *x, device const uchar *w, device float2 *out, uint k, uint tile, uint tiles,
                     uint sg, uint lane, threadgroup float2 *parts) {
@@ -127,15 +127,20 @@ inline void nano_expert_steps(device const nano_gemv::Eight *x, device const uch
 
 // A bank contains 512 consecutive [codes, scales] pairs. Selection stays
 // on device. The second projection consumes one activation per selected row.
-kernel void nano_bank(device const nano_gemv::Eight *x, device const uchar *bank, device float2 *out,
-                      device const uint *ids, constant uint &k,
-                      uint3 tile [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
-                      uint lane [[thread_index_in_simdgroup]]) {
+template <bool Batch>
+inline void project_bank(device const nano_gemv::Eight *x, device const uchar *bank, device float2 *out,
+                         device const uint *ids, uint k, uint3 tile, uint sg, uint lane, threadgroup float2 *parts) {
   const auto l = sgmatrix::lane_map(lane);
-  x += tile.z * (nano_layout::activation / 8);
-  out += tile.z * (nano_layout::activation / 2);
-  ids += tile.z * nano_layout::routes;
-  device const uchar *w = bank + ids[tile.y] * (4096 * 768 / 32 * 17);
+  const uint index = tile.z * nano_layout::routes + tile.y;
+  uint slot = tile.y;
+  if constexpr (Batch) {
+    const uint slots = ids[nano_layout::rows * nano_layout::routes + index];
+    if (slots == 0xffffffffu) return;
+    slot = (slots >> (4 * l.fm)) & 15;
+    x += l.fm * (nano_layout::activation / 8);
+    out += l.fm * (nano_layout::activation / 2);
+  }
+  device const uchar *w = bank + ids[index] * (4096 * 768 / 32 * 17);
   if (k == 768) {
     // W1 has four independent eight-row tiles per threadgroup. Each
     // simdgroup sums all eight splits locally in their original 1,2 order.
@@ -148,19 +153,35 @@ kernel void nano_bank(device const nano_gemv::Eight *x, device const uchar *bank
       total += one[0] + one[1];
       total += two[0] + two[1];
     }
-    if (!l.fm) out[tile.y * 2048 + row / 2] = total;
+    if (Batch ? slot < 10 : !l.fm) out[slot * 2048 + row / 2] = total;
     return;
   }
 
   // W2 retains eight simdgroups per tile, one for each split.
-  threadgroup float2 parts[32];
   float2 acc[2] = {float2(0), float2(0)};
-  nano_expert_steps<4096, 8>(x + tile.y * 512, w, tile.x * 8 + l.fn, sg * 8, l, acc);
-  if (!l.fm) parts[sg * 4 + l.fn / 2] = acc[0] + acc[1];
+  // Inactive MMA rows use a valid activation address and never store.
+  nano_expert_steps<4096, 8>(x + min(slot, 9u) * 512, w, tile.x * 8 + l.fn, sg * 8, l, acc);
+  constexpr uint stride = Batch ? 32 : 4;
+  const uint pair = Batch ? lane : l.fn / 2;
+  if (Batch || !l.fm) parts[sg * stride + pair] = acc[0] + acc[1];
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (!sg && lane < 4) {
+  if (!sg && (Batch ? slot < 10 : !l.fm)) {
     float2 total = 0;
-    for (uint i = 0; i < 8; ++i) total += parts[i * 4 + lane];
-    out[tile.y * 384 + tile.x * 4 + lane] = total;
+    for (uint i = 0; i < 8; ++i) total += parts[i * stride + pair];
+    out[slot * 384 + tile.x * 4 + l.fn / 2] = total;
   }
+}
+
+kernel void nano_bank(device const nano_gemv::Eight *x, device const uchar *bank, device float2 *out,
+                      device const uint *ids, constant uint &k, uint3 tile [[threadgroup_position_in_grid]],
+                      uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float2 parts[32];
+  project_bank<false>(x, bank, out, ids, k, tile, sg, lane, parts);
+}
+
+kernel void nano_bank_gemm(device const nano_gemv::Eight *x, device const uchar *bank, device float2 *out,
+                      device const uint *ids, constant uint &k, uint3 tile [[threadgroup_position_in_grid]],
+                      uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float2 parts[256];
+  project_bank<true>(x, bank, out, ids, k, tile, sg, lane, parts);
 }

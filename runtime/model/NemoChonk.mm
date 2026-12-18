@@ -174,7 +174,7 @@ class Nano {
       *table++ = float(e);
       *table++ = float(e - float(e));
     }
-    ids = gpu.allocateBuffer(layout::rows * layout::routes * 4, metal::BufferStorage::Shared, "expert ids");
+    ids = storage(2 * layout::rows * layout::routes, "expert IDs and slot maps");
     factors = gpu.allocateBuffer(layout::rows * layout::routes * 4, metal::BufferStorage::Shared, "expert factors");
     expertInput = gpu.allocateBuffer(layout::rows * layout::activation * 2, metal::BufferStorage::Shared, "expert inputs");
     expertOutput = gpu.allocateBuffer(layout::rows * layout::activation * 4, metal::BufferStorage::Shared, "expert outputs");
@@ -544,7 +544,7 @@ class Nano {
   void routeGpu(metal::CommandGraph &graph, const std::string &p) {
     graph.add("nano_route", {output, constant(p + "router_biases", 512), ids, factors, expTable},
               {1, 1, 1}, {32, 1, 1});
-    graph.add("nano_latent", {gpu.view(output, 512 * 4, 768 * 4), expertInput}, {3, 1, 1});
+    graph.add("nano_latent", {gpu.view(output, 512 * 4, 768 * 4), expertInput, ids}, {3, 1, 1});
     graph.add("nano_bank", {expertInput, banks.at(p + "experts.w1"), expertOutput, ids}, 768u,
               {128, 10, 1}, {128, 1, 1});
     ops::addNanoActivation(graph, expertOutput, expertInput, 40960, true);
@@ -730,6 +730,7 @@ class Nano {
       else if (name != "nano_conv" && name != "nano_gdp") {
         // GEMM consumes the tile in one grid. Convolution and GDP advance
         // their own state in order. All other kernels take one z slice per row.
+        if (name == "nano_bank") name = "nano_bank_gemm";
         rowDispatches.push_back(i);
         d.threadgroups.z = layout::rows;
       }
