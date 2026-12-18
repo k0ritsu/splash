@@ -16,6 +16,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <cstdio>
 #include <cstdlib>
@@ -642,14 +643,35 @@ class Nano {
     decode.add("nano_write", {streams, output, projectionRows(4096, width)}, params, {36, 1, 1});
   }
 
-  void gpuGdp(const std::string &p) {
-    uint32_t offset = 0;
-    for (auto [name, n] : {std::pair{"wq", 3072u}, {"wk", 9216u}, {"wv", 4608u},
-                           {"w_beta", 72u}, {"w_decay", 24u}, {"wo_gate", 1536u}}) {
-      gpuProject(width, p + name, n, Mode::BF16, offset);
-      offset += n;
+  // Adjacent projections consume the same activation and write consecutive
+  // columns. Load their checkpoint rows directly into a single BF16 matrix.
+  void projectTogether(const std::string &p, std::initializer_list<std::pair<const char *, uint32_t>> parts) {
+    uint32_t rows = 0;
+    for (const auto &part : parts) rows += part.second;
+    auto packed = gpu.allocateBuffer(size_t(rows) * width * 2, metal::BufferStorage::Shared, p + "projections");
+    auto *dst = static_cast<uint8_t *>(packed.contents());
+    for (auto [name, n] : parts) {
+      const auto bytes = size_t(n) * width * 2;
+      tensor(p + name + ".weight", "BF16", {n, width}).read(0, {dst, bytes});
+      dst += bytes;
     }
-    offset = 0;
+    decode.add("nano_gemv_bf16", {input, packed, projectionRows(0, rows)}, uint32_t(width),
+               {rows / 8, 1, 1}, {256, 1, 1});
+  }
+
+  void gpuGdp(const std::string &p) {
+    const std::initializer_list<std::pair<const char *, uint32_t>> parts = {
+        {"wq", 3072}, {"wk", 9216}, {"wv", 4608}, {"w_beta", 72}, {"w_decay", 24}, {"wo_gate", 1536}};
+    if (fast) {
+      projectTogether(p, parts);
+    } else {
+      uint32_t offset = 0;
+      for (auto [name, n] : parts) {
+        gpuProject(width, p + name, n, Mode::BF16, offset);
+        offset += n;
+      }
+    }
+    uint32_t offset = 0;
     for (auto [name, n] : {std::pair{"q", 3072u}, {"k", 9216u}, {"v", 4608u}}) {
       decode.add("nano_conv", {projectionRows(offset, n), storage(n * 4, "conv history"),
                                constant(p + name + "_conv1d.weight", n, 4), expTable, position}, {n / 256, 1, 1});
@@ -741,8 +763,12 @@ class Nano {
       const auto branch = p + (mixer ? "attention" : "ffn");
       if (mixer && pattern[i + 1] == 'E') {
         gpuRead(p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm", false);
-        gpuProject(width, p + "gate", 512, Mode::BF16);
-        gpuProject(width, p + "routed_expert_down_proj", 768, Mode::BF16, 512);
+        if (fast) {
+          projectTogether(p, {{"gate", 512}, {"routed_expert_down_proj", 768}});
+        } else {
+          gpuProject(width, p + "gate", 512, Mode::BF16);
+          gpuProject(width, p + "routed_expert_down_proj", 768, Mode::BF16, 512);
+        }
         ops::addNanoRoutedExperts(decode, output, constant(p + "router_biases", 512), ids, factors, expTable,
                                   projectionRows(512, 768), expertInput, expertOutput, banks.at(p + "experts.w1"),
                                   banks.at(p + "experts.w2"), adaptive);
@@ -800,6 +826,23 @@ class Nano {
       } else if (name == "nano_gemv_bf16" || name == "nano_gemv_mxfp8") {
         const bool fp8 = name == "nano_gemv_mxfp8";
         const uint32_t n = d.threadgroups.x * 8;
+        if (fast && rows >= 32 && !fp8 && n == 18528) {
+          // Keep the 96 beta and decay outputs on their original ordered
+          // reduction. Only complete tiles used tensor operations before.
+          uint32_t offset = 0;
+          for (uint32_t count : {16896u, 96u, 1536u}) {
+            auto w = gpu.view(d.buffers[1].buffer, offset * width * 2, count * width * 2);
+            if (count == 96)
+              extra.add("nano_gemm_bf16", {input, w, projectionRows(offset, count)}, uint32_t(width),
+                        {count / 8, (rows + 7) / 8, 1}, {256, 1, 1});
+            else
+              extra.add("nano_tensor_bf16", {input, w, projectionRows(offset, count)},
+                        std::array<uint32_t, 4>{rows, count, width, 0}, {count / 64, (rows + 127) / 128, 1}, {128, 1, 1});
+            prefill.push_back(extra.dispatches().back());
+            offset += count;
+          }
+          continue;
+        }
         if (useTensor && rows >= 32 && n % 64 == 0 && i < body) {
           const auto k = *static_cast<const uint32_t *>(d.bytes[0].data);
           // Between expert dispatches the latent buffer is idle. Expand
