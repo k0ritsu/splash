@@ -1,0 +1,3 @@
+{"oracle": "PyTorch", "mode": "ordered", "rows": 33, "min_layer_cosine": 0.9620715064810406, "min_norm_cosine": 0.98341962904633, "min_logit_cosine": 0.9946361691121555, "median_logit_cosine": 0.9984684519206056, "top1_matches": 26}
+{"oracle": "PyTorch", "mode": "fast", "rows": 33, "min_layer_cosine": 0.9698846066583985, "min_norm_cosine": 0.9871676376180173, "min_logit_cosine": 0.9940805907006635, "median_logit_cosine": 0.998517744030436, "top1_matches": 27}
+{"oracle": "PyTorch", "mode": "fast27", "rows": 33, "min_layer_cosine": 0.9561492735629732, "min_norm_cosine": 0.9753853533126988, "min_logit_cosine": 0.989113935357929, "median_logit_cosine": 0.9979268924301294, "top1_matches": 26}

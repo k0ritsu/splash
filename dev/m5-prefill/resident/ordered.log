@@ -1,0 +1,40 @@
+nano_gemv_bf16/32768 2.774 ms
+nano_argmax/1 0.005 ms
+nano_norm/1 0.468 ms
+nano_sum/3 2.322 ms
+nano_activation/128 2.542 ms
+nano_scores/128 10.477 ms
+nano_wide_mxfp8/4 2.331 ms
+nano_kv/4 0.064 ms
+nano_wide_mxfp8/64 76.892 ms
+nano_latent/3 0.300 ms
+nano_attention/16 29.486 ms
+nano_regroup/1 0.308 ms
+nano_wide_bf16/24 19.983 ms
+nano_wide_mxfp8/192 25.479 ms
+nano_wide_mxfp8/48 102.514 ms
+nano_activation/1280 24.725 ms
+nano_activation/384 1.065 ms
+nano_wide_bf16/8 6.067 ms
+nano_norm/24 1.455 ms
+nano_embed/36 0.322 ms
+nano_gdp_prepare/3 6.345 ms
+nano_route/1 0.757 ms
+nano_wide_bf16/144 125.649 ms
+nano_conv/18 12.540 ms
+nano_wide_bf16/12 8.879 ms
+nano_conv/12 12.677 ms
+nano_read_norm/1 9.375 ms
+nano_ordered8/12 165.449 ms
+nano_gdp/48 590.049 ms
+nano_ordered8/128 175.224 ms
+nano_gemm_bf16/3 0.528 ms
+nano_gemm_bf16/9 1.259 ms
+nano_wide_bf16/48 73.139 ms
+nano_argmax/256 0.010 ms
+nano_wide_bf16/72 60.312 ms
+nano_write/36 11.394 ms
+nano_conv/36 12.854 ms
+nano wall=1758.535 load=0.000 MiB=0.00 submit=1758.534 gpu=1576.017 expert_gpu=0.000 head_gpu=0.000 quant=0.000 gdp=0.000 attention=0.000 commands=1053 dispatches=1053 rows=1024
+resident setup=4.488516 prefill=1.758539 tokens=1024
+prompt 1024 tokens, first token 6.247 s incl. load, decode 0 tokens in 0.000 s, Metal 54.55 GiB

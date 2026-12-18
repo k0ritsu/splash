@@ -1,0 +1,5 @@
+{"mode": "fast", "run": 0, "rows": 1024, "seconds": 0.727546, "tps": 1407.4711427181237, "token": 9178}
+{"mode": "fast", "run": 1, "rows": 1024, "seconds": 0.726209, "tps": 1410.0623925068403, "token": 9178}
+{"mode": "fast", "run": 2, "rows": 1024, "seconds": 0.729098, "tps": 1404.475118571166, "token": 9178}
+{"mode": "fast", "rows": 1024, "bitwise": false, "top1_matches": 988, "final_id": 9178, "max_abs": 9.031927824020386, "rmse": 0.25659756203198036, "reference_nll": 1.297277546695735, "nll": 1.3000627517883934, "perplexity": 3.6695269297718887}
+{"mode": "fast27-window-33", "rows": 73, "bitwise": false, "top1_matches": 61, "final_id": 36935, "max_abs": 2.0583289861679077, "rmse": 0.19069315713459326, "reference_nll": 3.6469775226624686, "nll": 3.6565619510672613, "perplexity": 38.72796508400767}

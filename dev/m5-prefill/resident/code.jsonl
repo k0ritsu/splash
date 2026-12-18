@@ -1,0 +1,22 @@
+{"mode": "ordered", "run": 0, "rows": 1024, "seconds": 1.569898, "tps": 652.2716762490302, "token": 9178}
+{"mode": "fast", "run": 0, "rows": 1024, "seconds": 0.70144, "tps": 1459.8540145985403, "token": 9178}
+{"mode": "tensor", "run": 0, "rows": 1024, "seconds": 1.241382, "tps": 824.887101633502, "token": 9178}
+{"mode": "mpp", "run": 0, "rows": 1024, "seconds": 1.544591, "tps": 662.9586732021615, "token": 9178}
+{"mode": "ordered", "run": 1, "rows": 1024, "seconds": 1.579089, "tps": 648.4751651110229, "token": 9178}
+{"mode": "fast", "run": 1, "rows": 1024, "seconds": 0.70448, "tps": 1453.5543947308654, "token": 9178}
+{"mode": "tensor", "run": 1, "rows": 1024, "seconds": 1.264524, "tps": 809.790877832291, "token": 9178}
+{"mode": "mpp", "run": 1, "rows": 1024, "seconds": 1.581123, "tps": 647.6409488698855, "token": 9178}
+{"mode": "ordered", "run": 2, "rows": 1024, "seconds": 1.583986, "tps": 646.4703602178303, "token": 9178}
+{"mode": "fast", "run": 2, "rows": 1024, "seconds": 0.707491, "tps": 1447.368235072955, "token": 9178}
+{"mode": "tensor", "run": 2, "rows": 1024, "seconds": 1.247787, "tps": 820.6528838655956, "token": 9178}
+{"mode": "mpp", "run": 2, "rows": 1024, "seconds": 1.55053, "tps": 660.4193404835765, "token": 9178}
+{"mode": "ordered", "rows": 1024, "bitwise": true, "top1_matches": 1024, "final_id": 9178, "max_abs": 0.0, "rmse": 0.0, "reference_nll": 1.297277546695735, "nll": 1.297277546695735, "perplexity": 3.65932076440906}
+{"mode": "fast", "rows": 1024, "bitwise": false, "top1_matches": 986, "final_id": 9178, "max_abs": 8.804665327072144, "rmse": 0.2555602823461093, "reference_nll": 1.297277546695735, "nll": 1.2994727297481734, "perplexity": 3.6673624666094202}
+{"mode": "tensor", "rows": 1024, "bitwise": false, "top1_matches": 986, "final_id": 9178, "max_abs": 11.107476949691772, "rmse": 0.26588289923836617, "reference_nll": 1.297277546695735, "nll": 1.3020255694881944, "perplexity": 3.6767366155142325}
+{"mode": "mpp", "rows": 1024, "bitwise": false, "top1_matches": 996, "final_id": 9178, "max_abs": 9.970874041318893, "rmse": 0.26751320392061617, "reference_nll": 1.297277546695735, "nll": 1.2992979436812644, "perplexity": 3.66672151876396}
+{"mode": "window-9", "rows": 9, "bitwise": true, "top1_matches": 9, "final_id": 1101, "max_abs": 0.0, "rmse": 0.0, "reference_nll": 8.464648883280798, "nll": 8.464648883280798, "perplexity": 4744.0614001070935}
+{"mode": "window-32", "rows": 33, "bitwise": true, "top1_matches": 33, "final_id": 75588, "max_abs": 0.0, "rmse": 0.0, "reference_nll": 5.877855985319154, "nll": 5.877855985319154, "perplexity": 357.04291524283707}
+{"mode": "window-33", "rows": 67, "bitwise": true, "top1_matches": 67, "final_id": 80023, "max_abs": 0.0, "rmse": 0.0, "reference_nll": 3.7996496689065795, "nll": 3.7996496689065795, "perplexity": 44.685527021269884}
+{"mode": "window-34", "rows": 73, "bitwise": true, "top1_matches": 73, "final_id": 36935, "max_abs": 0.0, "rmse": 0.0, "reference_nll": 3.6469775226624686, "nll": 3.6469775226624686, "perplexity": 38.358552806047356}
+{"mode": "window-65", "rows": 127, "bitwise": true, "top1_matches": 127, "final_id": 1045, "max_abs": 0.0, "rmse": 0.0, "reference_nll": 2.8774635927900656, "nll": 2.8774635927900656, "perplexity": 17.769146183092545}
+{"greedy_matches": 32, "tokens": [9178, 1722, 2644, 3107, 1834, 32438, 1120, 216983, 182900, 1782, 1376, 6546, 1010, 1035, 1257, 1327, 4882, 32438, 1095, 73808, 80187, 1077, 35799, 1782, 1338, 1097, 1032, 1049, 83837, 2105, 2622, 52213]}

@@ -1,5 +1,9 @@
 # NemoChonk Nano Preview on M5 Max
 
+For the current layer-wise resident implementation, see the
+[Code (Python) benchmark, numerical checks and profiling results](../dev/m5-prefill/resident/README.md).
+The eight-row measurements below describe the previous implementation.
+
 The original streaming measurements use four safetensors shards on a 128 GiB Mac,
 one greedy sequence, and the 2048-token limit. Each launch starts a fresh
 process and an empty expert cache. The filesystem cache was left alone.

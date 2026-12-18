@@ -31,13 +31,20 @@ takes about 52.4 GiB. This command runs independently of the HTTP server,
 with no vision, MTP, DFlash, or persistent prefix cache.
 
 For a Mac with enough free unified memory, set `SPLASH_NANO_RESIDENT=1`
-to preload the text weights. On the 128 GiB M5 Max this used 53.08 GiB
-of Metal allocations plus host memory and temporary loading buffers.
-Startup takes longer, especially for short requests. Prefill runs up to
-eight prompt positions per Metal graph, sharing dense projections and
-the weights of experts selected by multiple tokens. Recurrent updates
-remain in causal order. Decode uses one graph per generated position
-and returns one greedy ID.
+to preload the text weights. On the 128 GiB M5 Max a 1024-token prompt
+used 54.55 GiB of Metal allocations plus host memory and temporary loading
+buffers. Startup takes longer, especially for short requests.
+
+Resident prefill processes the prompt one layer at a time. Each expert
+reads assignments from across the window, while the recurrent updates
+and the sum of the ten routed outputs retain their original order.
+Set `SPLASH_NANO_WINDOW` to a smaller number of rows to bound temporary
+memory. Values from 1 to 2048 are accepted. Windows of up to eight rows
+use the local expert path. Decode still uses one graph per generated position.
+
+On M5, `SPLASH_NANO_FAST=1` opts into TensorOps and parallel GDP reductions.
+This can change logits and generated text. See the [Code measurements and
+precision checks](../dev/m5-prefill/resident/README.md) before enabling it.
 
 ```sh
 SPLASH_NANO_RESIDENT=1 ./splash generate --model-dir "$MODEL" --raw --prompt 'The capital of France is'
