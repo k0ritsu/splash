@@ -109,8 +109,7 @@ struct Profile {
   }
 };
 
-// Reuse Splash's native row readers and float projections. Expert matrices
-// stay packed and are materialized only on their first selection.
+// Experts stay packed in both streaming and resident mode.
 class Nano {
   Profile profile;
   metal::MetalBackend gpu;
@@ -141,6 +140,35 @@ class Nano {
     return vectors.emplace(name, std::move(values)).first->second;
   }
 
+  static constexpr size_t expertBytes = 4096 * 768 / 32 * 17;
+  metal::MetalBuffer embeddings;
+  std::unordered_map<std::string, metal::MetalBuffer> banks;
+
+  void readExpert(const std::string &name, uint32_t n, uint32_t k, uint8_t *bytes) {
+    const size_t codes = size_t{n} * k / 2;
+    tensor(name + ".weight", "U8", {n, k / 2}).read(0, {bytes, codes});
+    tensor(name + ".weight_scale", "U8", {n, k / 32}).read(0, {bytes + codes, codes / 16});
+  }
+
+  void preload() {
+    embeddings = load("tok_embeddings", vocab, width, false);
+    for (size_t layer = 0; layer < pattern.size(); ++layer) {
+      if (pattern[layer] != 'E') continue;
+      const auto prefix = "layers." + std::to_string(layer - 1) + ".experts.";
+      for (const auto *suffix : {".w1", ".w2"}) {
+        const auto key = prefix + suffix;
+        auto bank = gpu.allocateBuffer(512 * expertBytes, metal::BufferStorage::Shared, key);
+        auto *base = static_cast<uint8_t *>(bank.contents());
+        const bool first = suffix[2] == '1';
+        readers.run(512, [&](size_t i) {
+          readExpert(prefix + std::to_string(i) + suffix, first ? 4096 : 768, first ? 768 : 4096,
+                     base + i * expertBytes);
+        });
+        banks.emplace(key, std::move(bank));
+      }
+    }
+  }
+
   struct Pending {
     std::string name;
     metal::MetalBuffer matrix;
@@ -167,10 +195,7 @@ class Nano {
     }
     if (!pending.empty()) reads = readers.start(pending.size(), [this](size_t i) {
       auto &[name, matrix, n, k] = pending[i];
-      auto *bytes = static_cast<uint8_t *>(matrix.contents());
-      const size_t codes = size_t{n} * k / 2;
-      tensor(name + ".weight", "U8", {n, k / 2}).read(0, {bytes, codes});
-      tensor(name + ".weight_scale", "U8", {n, k / 32}).read(0, {bytes + codes, codes / 16});
+      readExpert(name, n, k, static_cast<uint8_t *>(matrix.contents()));
     }, readers.readers());
     profile.load += profile.now() - started;
   }
@@ -461,7 +486,14 @@ class Nano {
       route.names[i] = p + "experts." + std::to_string(ids[i]);
       route.factors[i] = scores[ids[i]] / total * 3.16f;
     }
-    startExperts(route.names);
+    if (banks.empty()) {
+      startExperts(route.names);
+    } else {
+      for (int i = 0; i < 10; ++i)
+        for (const auto *suffix : {".w1", ".w2"})
+          matrices.try_emplace(route.names[i] + suffix,
+                               gpu.view(banks.at(p + "experts." + suffix), ids[i] * expertBytes, expertBytes));
+    }
   }
 
   Row moe(const std::string &p, const Row &x, Route &route) {
@@ -501,7 +533,9 @@ public:
   Nano(const std::filesystem::path &directory, const std::filesystem::path &library)
       : gpu(library.string()), checkpoint(directory),
         input(gpu.allocateBuffer(10 * 4096 * 2, metal::BufferStorage::Shared, "activation")),
-        output(gpu.allocateBuffer(vocab * 4, metal::BufferStorage::Shared, "projection")) {}
+        output(gpu.allocateBuffer(vocab * 4, metal::BufferStorage::Shared, "projection")) {
+    if (const auto *mode = std::getenv("SPLASH_NANO_RESIDENT"); mode && std::string_view(mode) == "1") preload();
+  }
 
   ~Nano() {
     if (reads) readers.stop(*reads);
@@ -511,8 +545,11 @@ public:
     profile = {};
     profile.start = profile.now();
     std::array<uint16_t, width> embedding;
-    tensor("tok_embeddings.weight", "BF16", {vocab, width})
-        .read(token * sizeof(embedding), {reinterpret_cast<uint8_t *>(embedding.data()), sizeof(embedding)});
+    if (!banks.empty())
+      std::copy_n(static_cast<const uint16_t *>(embeddings.contents()) + size_t(token) * width, width, embedding.begin());
+    else
+      tensor("tok_embeddings.weight", "BF16", {vocab, width})
+          .read(token * sizeof(embedding), {reinterpret_cast<uint8_t *>(embedding.data()), sizeof(embedding)});
     Row streams(3 * width);
     Route route;
     for (int s = 0; s < 3; ++s) std::ranges::transform(embedding, streams.begin() + s * width, widenBfloat16);
@@ -546,7 +583,7 @@ public:
       write(streams, update, branch + "_connection.writer");
       if (observe) observe(streams);
     }
-    checkpoint.checkUnchanged();
+    if (banks.empty()) checkpoint.checkUnchanged();
     if (!predict && !observe) {
       profile.report();
       return -1;
@@ -564,6 +601,8 @@ public:
     return next;
   }
 
+  void checkSnapshot() const { checkpoint.checkUnchanged(); }
+
   double allocatedGiB() const { return gpu.memoryStats().allocatedBytes / double(1ULL << 30); }
 };
 
@@ -580,6 +619,7 @@ void generateTextSequence(const std::filesystem::path &directory, const std::fil
   Nano model(directory, library);
   int next = -1;
   for (size_t i = 0; i < prompt.size(); ++i) next = model.step(prompt[i], i + 1 == prompt.size(), observe);
+  model.checkSnapshot();
   const auto first = AwakeClock::now();
   emit(next);
   int count = 1;
