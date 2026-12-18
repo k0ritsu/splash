@@ -1,0 +1,3 @@
+{"mode":"ordered","median_us":6247.084,"gpu_us":6029.083}
+{"mode":"fast","median_us":3672.167,"gpu_us":3480.167}
+{"mode":"adaptive","median_us":3815.792,"gpu_us":3632.708}

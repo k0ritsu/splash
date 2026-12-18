@@ -18,14 +18,16 @@ int main(int argc, char **argv) {
     queueGPU = [gpu newCommandQueue];
     unsigned rows = stoul(argv[2]), n = stoul(argv[3]), k = stoul(argv[4]);
     bool expert = string(argv[5]) == "bank";
+    bool mix = string(argv[5]) == "sum";
     NSError *err = nil;
     auto lib = [gpu newLibraryWithURL:[NSURL fileURLWithPath:@(argv[1])] error:&err];
-    auto fn = [lib newFunctionWithName:expert ? @"nano_adaptive_bank" : @"nano_adaptive_dense"];
+    auto fn = [lib newFunctionWithName:mix ? @"nano_adaptive_sum" : expert ? @"nano_adaptive_bank" : @"nano_adaptive_dense"];
+    if (!fn) { NSLog(@"%@", err); abort(); }
     auto p = [gpu newComputePipelineStateWithFunction:fn error:&err];
     if (!p || p.threadExecutionWidth != 32 || n % 4) { NSLog(@"%@", err); abort(); }
-    unsigned stride = expert ? 40960 : 262144;
-    auto x = readData("x.bin", rows * 40960 * 2);
-    auto w = readData("w.bin", expert ? 512 * 768 * 128 * 17 : n * k * 2);
+    unsigned stride = mix ? 3072 : expert ? 40960 : 262144;
+    auto x = readData("x.bin", rows * 40960 * (mix ? 4 : 2));
+    auto w = readData("w.bin", mix ? rows * 10 * 4 : expert ? 512 * 768 * 128 * 17 : n * k * 2);
     auto ids = expert ? readData("ids.bin", rows * 10 * 4) : nil;
     auto y = alloc(rows * stride * 4);
     for (int i = 0; i < 7; ++i) {
@@ -37,9 +39,9 @@ int main(int argc, char **argv) {
       [enc setBuffer:w offset:0 atIndex:1];
       [enc setBuffer:y offset:0 atIndex:2];
       if (expert) [enc setBuffer:ids offset:0 atIndex:3];
-      [enc setBytes:&k length:4 atIndex:expert ? 4 : 3];
-      [enc dispatchThreadgroups:MTLSizeMake(n / 4, expert ? 10 : 1, rows)
-          threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      if (!mix) [enc setBytes:&k length:4 atIndex:expert ? 4 : 3];
+      [enc dispatchThreadgroups:MTLSizeMake(mix ? 3 : n / 4, expert ? 10 : 1, rows)
+          threadsPerThreadgroup:MTLSizeMake(mix ? 256 : 128, 1, 1)];
       [enc endEncoding];
       [cb commit];
       [cb waitUntilCompleted];

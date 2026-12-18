@@ -734,7 +734,7 @@ class Nano {
         activate(decode, hidden, false);
         gpuProject(hidden, f + ".w2", width, Mode::MXFP8);
         if (kind == 'E') {
-          decode.add("nano_sum", {expertOutput, factors, scratch}, {3, 1, 1});
+          decode.add(adaptive ? "nano_adaptive_sum" : "nano_sum", {expertOutput, factors, scratch}, {3, 1, 1});
           gpuNorm(scratch, p + "routed_expert_norm", 768, 1, false);
           gpuProject(768, p + "routed_expert_up_proj", width, Mode::BF16, 4096);
         }

@@ -12,14 +12,15 @@ inline uint mantissa(uint b) { return (b & 127) | ((b & 0x7f80) ? 128 : 0); }
 inline uint exponent(uint b) { return max((b >> 7) & 255, 1u) - 1; }
 
 constant constexpr uint digits = 34;
+template<uint Extra = 0>
 inline uint roundBins(threadgroup atomic_int *bins) {
   int carry = 0;
-  for (uint i = 0; i < digits; ++i)
+  for (uint i = 0; i < digits + Extra; ++i)
     carry = (carry + atomic_load_explicit(bins + i, memory_order_relaxed)) >> 16;
   const bool negative = carry < 0;
   carry = 0;
   uint head = 0, sticky = 0, previous = 0, tail = 0, top = 0;
-  for (uint i = 0; i < digits; ++i) {
+  for (uint i = 0; i < digits + Extra; ++i) {
     int a = atomic_load_explicit(bins + i, memory_order_relaxed);
     carry += negative ? -a : a;
     uint d = uint(carry) & 65535;
@@ -34,11 +35,12 @@ inline uint roundBins(threadgroup atomic_int *bins) {
   }
   if (!head) return 0;
   // The head starts at bit top-16. Subnormal spacing is 2^-133.
-  const int high = int(top) + 15 - int(clz(head));
+  const int topBit = int(top) - 16 * int(Extra);
+  const int high = topBit + 15 - int(clz(head));
   const uint sign = negative ? 0x8000 : 0;
   if (high < 132) return sign;
   if (high > 393) return sign | 0x7f80;
-  const int shift = max(133, high - 7) - int(top) + 16;
+  const int shift = max(133, high - 7) - topBit + 16;
   const uint q = head >> shift, halfWay = 1u << (shift - 1);
   const uint rem = head & ((halfWay << 1) - 1);
   const uint up = rem > halfWay || (rem == halfWay && (sticky || (q & 1)));
@@ -207,4 +209,50 @@ kernel void nano_adaptive_dense(device const ushort *x, device const uchar *w, d
   adaptive::Row<false> row{x + t.z * nano_layout::activation, w + col * k * 2, nullptr, k};
   uint bf = adaptive::screen(row, bins[sg], lane);
   if (!lane) out[t.z * nano_layout::projection + col] = bf << 16;
+}
+
+// Ten FP32 router factors times BF16 outputs. One extra digit covers
+// the sixteen additional fraction bits of a factor (unit 2^-282).
+kernel void nano_adaptive_sum(device const uint *experts, device const float *factors, device uint *out,
+                              uint3 tid [[thread_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                              uint lane [[thread_index_in_simdgroup]]) {
+  constexpr uint count = adaptive::digits + 1;
+  threadgroup atomic_int storage[8][count];
+  auto bins = storage[sg];
+  experts += tid.z * nano_layout::activation;
+  factors += tid.z * nano_layout::routes;
+  float y = 0, magnitude = 0;
+  bool unsafe = false;
+  for (uint j = 0; j < nano_layout::routes; ++j) {
+    const uint a = experts[j * 768 + tid.x], b = as_type<uint>(factors[j]);
+    const uint ea = a & 0x7fffffff, eb = b & 0x7fffffff;
+    unsafe |= (ea && ea < (87u << 23)) || (eb && eb < (87u << 23)) || max(ea, eb) >= (167u << 23);
+    const float x = as_type<float>(a), w = factors[j];
+    y = fma(x, w, y);
+    magnitude = fma(abs(x), abs(w), magnitude);
+  }
+  uint result = adaptive::certify(y, magnitude * 0x1p-20f);
+  uint mask = simd_sum((unsafe || !result) ? 1u << lane : 0u);
+  while (mask) {
+    const uint owner = ctz(mask);
+    mask &= mask - 1;
+    for (uint i = lane; i < count; i += 32) atomic_store_explicit(bins + i, 0, memory_order_relaxed);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    const uint a = lane < 10 ? experts[lane * 768 + (tid.x & ~31u) + owner] >> 16 : 0;
+    const uint b = lane < 10 ? as_type<uint>(factors[lane]) : 0;
+    const bool invalid = simd_any((a & 0x7f80) == 0x7f80 || (b & 0x7f800000) == 0x7f800000);
+    if (lane < 10 && !invalid) {
+      const uint e = adaptive::exponent(a) + adaptive::exponent(b >> 16);
+      const uint p = adaptive::mantissa(a) * ((b & 0x7fffff) | ((b & 0x7f800000) ? 0x800000 : 0));
+      const int s = ((a ^ (b >> 16)) & 32768) ? -1 : 1;
+      const uint low = (p << (e & 15)) & 65535, high = p >> (16 - (e & 15));
+      atomic_fetch_add_explicit(bins + e / 16, s * int(low), memory_order_relaxed);
+      atomic_fetch_add_explicit(bins + e / 16 + 1, s * int(high & 65535), memory_order_relaxed);
+      atomic_fetch_add_explicit(bins + e / 16 + 2, s * int(high >> 16), memory_order_relaxed);
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    if (lane == owner) result = invalid ? 0x7fc0 : adaptive::roundBins<1>(bins);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  out[tid.z * nano_layout::scratch + tid.x] = result << 16;
 }
