@@ -797,6 +797,9 @@ class Nano {
       } else if (grouped && mpp && name == "nano_activation" &&
                  *static_cast<const uint32_t *>(d.bytes[0].data)) {
         continue;
+      } else if (name == "nano_write" && fast && rows >= 32) {
+        name = "nano_write_fast";
+        d.threadgroups = {3, 1, rows};
       } else if (name == "nano_scores" && fast && rows >= 32) {
         // The score buffer is idle during fused attention. Repack the
         // visible prefix without changing the persistent FP32 cache.

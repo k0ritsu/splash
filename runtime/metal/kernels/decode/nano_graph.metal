@@ -104,6 +104,19 @@ kernel void nano_embed(device const bfloat *embedding, device const uint *positi
   streams[i] = float(embedding[position[2 + row] * 3072 + i % 3072]);
 }
 
+kernel void nano_write_fast(device float4 *streams, device const float4 *x, device const float4 *extra,
+                            constant float4 *params, uint3 tid [[thread_position_in_grid]]) {
+  const uint i = tid.x, row = tid.z;
+  streams += row * (nano_layout::streams / 4) + i;
+  const uint j = row * (nano_layout::projection / 4) + i;
+  const float4 delta = float4(bfloat4(x[j])) + (params[0].z ? float4(bfloat4(extra[j])) : float4(0));
+#pragma unroll
+  for (uint t = 0; t < 3; ++t) {
+    const float4 p = params[t];
+    streams[t * 768] = float4(bfloat4(fma(delta, float4(p.x), streams[t * 768] * p.y)));
+  }
+}
+
 kernel void nano_write(device float *streams, device const float *x, device const float *extra,
                        constant float4 *params, uint3 tid [[thread_position_in_grid]]) {
   const uint i = tid.x, row = tid.z;
