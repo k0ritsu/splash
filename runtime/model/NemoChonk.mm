@@ -678,16 +678,27 @@ class Nano {
   // All eight layers share transient scores and selected positions. Each
   // layer owns its KV and index keys for the entire sequence.
   uint32_t cacheRows;
-  Buffer indexScores, selected;
+  Buffer indexScores, selected, radix;
 
 #include "NanoIndexer.inc"
 
   void gpuAttention(const std::string &p) {
     if (cacheRows > topK) {
       auto index = gpuIndexer(p, cacheRows);
-      decode.add("nano_index_scores", {index.q, index.k, index.weights, position, indexScores},
-                 cacheRows, {cacheRows / 32, 1, 1}, {32, 1, 1});
-      decode.add("nano_select", {indexScores, position, selected}, cacheRows, {1, 1, 1}, {512, 1, 1});
+      decode.add("nano_index_decode", {index.q, index.k, index.weights, position, indexScores},
+                 cacheRows, {cacheRows / 16, 1, 1}, {32, 1, 1});
+      if (cacheRows >= 32768) {
+        const uint32_t chunks = (cacheRows + topK - 1) / topK;
+        if (!radix) radix = storage(2 + chunks * 256, "decode radix histograms");
+        for (uint32_t shift : {24u, 16u, 8u, 0u}) {
+          decode.add("nano_digit", {indexScores, position, radix}, shift, {chunks, 1, 1});
+          decode.add("nano_cut", {position, radix}, shift, {1, 1, 1});
+        }
+        decode.add("nano_count", {indexScores, position, radix}, {chunks, 1, 1});
+        decode.add("nano_scatter", {indexScores, position, radix, selected}, {chunks, 1, 1});
+      } else {
+        decode.add("nano_select", {indexScores, position, selected}, cacheRows, {1, 1, 1}, {512, 1, 1});
+      }
     }
     gpuProject(width, p + "wq", 4096, Mode::MXFP8);
     gpuProject(width, p + "wk", 256, Mode::MXFP8, 4096);
@@ -849,8 +860,14 @@ class Nano {
       } else if (name == "nano_write" && fast && rows >= 32) {
         name = "nano_write_fast";
         d.threadgroups = {3, 1, rows};
-      } else if (name == "nano_index_scores") {
-        d.threadgroups.z = (rows + 7) / 8;
+      } else if (name == "nano_index_decode") {
+        name = "nano_index_scores";
+        d.threadgroups = {cacheRows / 32, 1, (rows + 7) / 8};
+      } else if (name == "nano_digit" || name == "nano_cut" || name == "nano_count") {
+        continue;
+      } else if (name == "nano_scatter") {
+        extra.add("nano_select", {indexScores, position, selected}, cacheRows, {1, 1, rows}, {512, 1, 1});
+        d = extra.dispatches().back();
       } else if (name == "nano_scores" && fast && rows >= 32) {
         continue;
       } else if (name == "nano_attention" && fast && rows >= 32) {
@@ -953,11 +970,13 @@ class Nano {
     const bool verify = std::getenv("SPLASH_NANO_VERIFY_DSA") && stepIndex > topK;
     const bool split = !verify && rows > 1 && std::getenv("SPLASH_NANO_KERNEL_PROFILE");
     if (verify) {
-      size_t begin = 0;
+      size_t begin = 0, index = 0;
       for (size_t i = 1; i < work.size(); ++i) {
-        if (work[i].pipelineName != "nano_select") continue;
+        const auto &name = work[i].pipelineName;
+        if (name == "nano_index_scores" || name == "nano_index_decode") index = i;
+        if (name != "nano_select" && name != "nano_scatter") continue;
         timing.gpuSeconds += gpu.submitCommandAsync(work.subspan(begin, i + 1 - begin)).wait().gpuSeconds;
-        verifySelection(work[i - 1], args[0], rows);
+        verifySelection(work[index], args[0], rows);
         begin = i + 1;
         ++profile.commands;
       }

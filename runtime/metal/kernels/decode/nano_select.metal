@@ -152,3 +152,111 @@ kernel void nano_select(device const float *scores, device const uint *position,
     offset += popcount(keep);
   }
 }
+
+// Long decode has only one query. Split its visible prefix into 2048-key
+// chunks. Separate dispatches provide device-wide barriers between digits.
+// State holds the chosen prefix, the one-based rank within it, then one
+// 256-bin histogram per chunk. Counts reuse that space after the last digit.
+kernel void nano_digit(device const float *scores, device const uint *position, device uint *state,
+                       constant uint &shift, uint group [[threadgroup_position_in_grid]],
+                       uint tid [[thread_index_in_threadgroup]]) {
+  using namespace nano_radix;
+  const uint n = position[0] + 1, start = group * kTop;
+  if (start >= n || n <= kTop) return;
+  threadgroup atomic_uint bins[256];
+  atomic_store_explicit(bins + tid, 0u, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint prefix = shift == 24 ? 0u : state[0];
+  const uint mask = ~(0xffffffffu >> (24 - shift));
+  for (uint i = start + tid; i < min(start + kTop, n); i += 256) {
+    const uint v = key(scores[i]);
+    if ((v & mask) == prefix) increment(bins, (v >> shift) & 255);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  state[2 + group * 256 + tid] = atomic_load_explicit(bins + tid, memory_order_relaxed);
+}
+
+kernel void nano_cut(device const uint *position, device uint *state, constant uint &shift,
+                     uint tid [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  using namespace nano_radix;
+  if (position[0] < kTop) return;
+  const uint digit = 255 - tid;
+  uint count = 0;
+  for (uint i = 0; i <= position[0] / kTop; ++i) count += state[2 + i * 256 + digit];
+  const uint wanted = shift == 24 ? kTop : state[1];
+  threadgroup uint sums[8];
+  const uint local = simd_prefix_exclusive_sum(count);
+  if (lane == 31) sums[tid / 32] = local + count;
+  threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+  const uint above = local + simd_sum(lane < tid / 32 ? sums[lane] : 0u);
+  if (above < wanted && wanted <= above + count) {
+    state[0] = (shift == 24 ? 0u : state[0]) | (digit << shift);
+    state[1] = wanted - above;
+  }
+}
+
+kernel void nano_count(device const float *scores, device const uint *position, device uint *state,
+                       uint group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                       uint lane [[thread_index_in_simdgroup]]) {
+  using namespace nano_radix;
+  const uint n = position[0] + 1, start = group * kTop;
+  if (start >= n || n <= kTop) return;
+  uint above = 0, same = 0;
+  for (uint i = start + tid; i < min(start + kTop, n); i += 256) {
+    const uint v = key(scores[i]);
+    above += v > state[0];
+    same += v == state[0];
+  }
+  threadgroup uint2 sums[8];
+  const uint2 total(simd_sum(above), simd_sum(same));
+  if (!lane) sums[tid / 32] = total;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint2 part = lane < 8 ? sums[lane] : uint2(0);
+  const uint a = simd_sum(part.x), b = simd_sum(part.y);
+  if (!tid) state[2 + group] = a | (b << 16);
+}
+
+kernel void nano_scatter(device const float *scores, device const uint *position, device const uint *state,
+                         device uint *selected, uint group [[threadgroup_position_in_grid]],
+                         uint tid [[thread_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  using namespace nano_radix;
+  const uint n = position[0] + 1, start = group * kTop;
+  if (start >= n) return;
+  if (n <= kTop) {
+    for (uint i = tid; i < n; i += 256) selected[i] = i;
+    return;
+  }
+  const uint prefix = state[0], wanted = state[1], sg = tid / 32;
+  // Each SIMD group owns a contiguous interval. Count earlier chunks and
+  // earlier intervals separately so ties always go to the earliest keys.
+  uint above = 0, same = 0;
+  for (uint i = lane; i < group; i += 32) {
+    const uint packed = state[2 + i];
+    above += packed & 65535;
+    same += packed >> 16;
+  }
+  uint high[8], equal[8], a = 0, b = 0;
+  for (uint j = 0; j < 8; ++j) {
+    const uint i = start + sg * 256 + j * 32 + lane;
+    const uint v = i < n ? key(scores[i]) : 0u;
+    high[j] = ballot(v > prefix);
+    equal[j] = ballot(i < n && v == prefix);
+    a += popcount(high[j]);
+    b += popcount(equal[j]);
+  }
+  threadgroup uint2 sums[8];
+  if (!lane) sums[sg] = uint2(a, b);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint2 earlier = lane < sg ? sums[lane] : uint2(0);
+  uint ties = simd_sum(same + earlier.y);
+  uint offset = simd_sum(above + earlier.x) + min(ties, wanted);
+  const uint lower = (1u << lane) - 1;
+  for (uint j = 0; j < 8; ++j) {
+    const uint bit = 1u << lane;
+    const bool take = (high[j] & bit) || ((equal[j] & bit) && ties + popcount(equal[j] & lower) < wanted);
+    const uint keep = ballot(take);
+    if (take) selected[offset + popcount(keep & lower)] = start + sg * 256 + j * 32 + lane;
+    offset += popcount(keep);
+    ties += popcount(equal[j]);
+  }
+}

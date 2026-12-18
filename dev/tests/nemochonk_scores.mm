@@ -125,6 +125,60 @@ int main() {
       }
       printf("verified long ties, signed zeros and causal masking through %u\n", stride);
     }
+    // One-row decode must keep the original score bits and chronological
+    // selection, including partial chunks and the all-tied boundary.
+    for (unsigned n : {2048u, 2049u, 32767u, 32768u, 131073u, 262144u, 1048575u, 1048576u}) {
+      const unsigned stride = (n + 31) & ~31u, chunks = (stride + 2047) / 2048;
+      auto pos = alloc(8), q = alloc(1024), k = alloc(stride * 256), weights = alloc(16);
+      auto scores = alloc(stride * 4), reference = alloc(stride * 4);
+      auto ids = alloc(8192), expected = alloc(8192), state = alloc((2 + chunks * 256) * 4);
+      ((unsigned *)pos.contents)[0] = n - 1;
+      ((unsigned *)pos.contents)[1] = 1;
+      std::mt19937 gen(n);
+      if (n < 1048575) {
+        for (auto buf : {q, k})
+          for (size_t j = 0; j < buf.length / 2; ++j)
+            ((uint16_t *)buf.contents)[j] = std::bit_cast<unsigned>(float(int(gen() % 8192) - 4096) / 997.f) >> 16;
+        for (int h = 0; h < 4; ++h) ((float *)weights.contents)[h] = (h - 1.5f) / 13.f;
+      } else {
+        for (unsigned i = 0; i < stride; ++i) {
+          const float v = n == 1048576 ? (i & 1 ? -0.f : 0.f) : (i % 997 == 0 ? 1.f : -1.f);
+          ((float *)scores.contents)[i] = ((float *)reference.contents)[i] = i < n ? v : 1e20f;
+        }
+      }
+      auto cmd = [queue commandBuffer];
+      auto run = [&](NSString *name, NSArray<id<MTLBuffer>> *buffers, unsigned groups, unsigned threads,
+                     const unsigned *param = nullptr) {
+        auto ps = [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&error];
+        if (!ps) { NSLog(@"%@", error); exit(1); }
+        auto enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:ps];
+        unsigned i = 0;
+        for (id<MTLBuffer> buf in buffers) [enc setBuffer:buf offset:0 atIndex:i++];
+        if (param) [enc setBytes:param length:4 atIndex:i];
+        [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+        [enc endEncoding];
+      };
+      if (n < 1048575) {
+        run(@"nano_index_scores", @[q,k,weights,pos,reference], stride / 32, 32, &stride);
+        run(@"nano_index_decode", @[q,k,weights,pos,scores], stride / 16, 32, &stride);
+      }
+      run(@"nano_select", @[reference,pos,expected], 1, 512, &stride);
+      for (unsigned shift : {24u, 16u, 8u, 0u}) {
+        run(@"nano_digit", @[scores,pos,state], chunks, 256, &shift);
+        run(@"nano_cut", @[pos,state], 1, 256, &shift);
+      }
+      run(@"nano_count", @[scores,pos,state], chunks, 256);
+      run(@"nano_scatter", @[scores,pos,state,ids], chunks, 256);
+      [cmd commit];
+      [cmd waitUntilCompleted];
+      if (cmd.error) { NSLog(@"%@", cmd.error); return 1; }
+      if (memcmp(reference.contents, scores.contents, n * 4) || memcmp(expected.contents, ids.contents, 8192)) {
+        printf("decode mismatch at %u (scores=%d)\n", n, memcmp(reference.contents, scores.contents, n * 4));
+        return 1;
+      }
+      printf("verified decode at %u\n", n);
+    }
     // Compact the causal set on the CPU. Poison every omitted or future
     // value. Both Metal paths must reproduce a dense call on the compact KV.
     auto x = alloc(262144 * 4), cache = alloc(4128 * 512 * 2), compact = alloc(2048 * 512 * 2);
