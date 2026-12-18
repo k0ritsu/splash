@@ -764,9 +764,10 @@ class Nano {
         const uint32_t n = d.threadgroups.x * 8;
         if (useTensor && rows >= 32 && n % 64 == 0 && i < body) {
           const auto k = *static_cast<const uint32_t *>(d.bytes[0].data);
+          const uint32_t height = fp8 ? 64 : 128;
           extra.add(fp8 ? "nano_tensor_mxfp8" : "nano_tensor_bf16",
                     {input, d.buffers[1].buffer, d.buffers[2].buffer},
-                    std::array<uint32_t, 4>{rows, n, k, 0}, {n / 64, (rows + 63) / 64, 1}, {128, 1, 1});
+                    std::array<uint32_t, 4>{rows, n, k, 0}, {n / 64, (rows + height - 1) / height, 1}, {128, 1, 1});
           d = extra.dispatches().back();
         } else {
           if (rows >= 32 && n % 64 == 0) {

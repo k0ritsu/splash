@@ -40,27 +40,25 @@ kernel void nano_tensor_bf16(device bfloat *x [[buffer(0)]], device bfloat *w [[
                              device float *y [[buffer(2)]], constant uint4 &dims [[buffer(3)]],
                              uint2 tile [[threadgroup_position_in_grid]]) {
   using namespace nano_tensor;
-  const uint m = tile.y * M, n = tile.x * N;
+  constexpr int rows = 128;
+  // Walk eight row tiles per weight tile. Leave the final short band
+  // in grid order, with dynamic slices clipping the partial prompt.
+  if ((tile.y | 7u) * rows < dims.x) {
+    const uint linear = (tile.y % 8) * (dims.y / N) + tile.x;
+    tile = uint2(linear / 8, (tile.y & ~7u) + linear % 8);
+  }
+  const uint m = tile.y * rows, n = tile.x * N;
   Matrix a(x, Shape{int(dims.z), int(dims.x)}, array<int, 2>{1, nano_layout::activation});
   Matrix b(w, Shape{int(dims.z), int(dims.y)});
-  Matmul op;
-  auto c = op.get_destination_cooperative_tensor<Matrix, Matrix, float>();
-  zero(c);
-  for (uint k = 0; k < dims.z; k += K) {
-    // Dynamic outer extents enable MPP bounds checks for the last prompt
-    // rows and for GDP's 72- and 24-column projections.
-    if (m + M <= dims.x && n + N <= dims.y) {
-      auto lhs = a.slice<K, M>(k, m);
-      auto rhs = b.slice<K, N>(k, n);
-      op.run(lhs, rhs, c);
-    } else {
-      auto lhs = a.slice<K, dynamic_extent>(k, m);
-      auto rhs = b.slice<K, dynamic_extent>(k, n);
-      op.run(lhs, rhs, c);
-    }
-    threadgroup_barrier(mem_flags::mem_none);
-  }
-  store(c, y, dims, m, n);
+  tensor<device float, Shape, tensor_inline> dst(y, Shape{int(dims.y), int(dims.x)},
+                                                 array<int, 2>{1, nano_layout::projection});
+  constexpr auto full = matmul2d_descriptor(rows, N, int(dynamic_extent), false, true, false,
+                                            matmul2d_descriptor::mode::multiply);
+  matmul2d<full, execution_simdgroups<4>> op;
+  auto lhs = a.slice(0, m);
+  auto rhs = b.slice(0, n);
+  auto dest = dst.slice(n, m);
+  op.run(lhs, rhs, dest);
 }
 
 kernel void nano_tensor_mxfp8(device bfloat *x [[buffer(0)]], device uchar *w [[buffer(1)]],
