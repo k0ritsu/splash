@@ -97,15 +97,15 @@ kernel void nano_ordered8(device const nano_gemv::Eight *x, device const uchar *
     }
     if (live) dst[row / 2] = total;
   } else {
-    threadgroup float2 parts[256];
-    float2 acc[2] = {0, 0};
-    nano_expert_steps<4096, 8>(x, w, tile.x * 8 + l.fn, sg * 8, l, acc);
-    parts[sg * 32 + lane] = acc[0] + acc[1];
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (!sg && live) {
-      for (uint i = 0; i < 8; ++i) total += parts[i * 32 + lane];
-      dst[tile.x * 4 + l.fn / 2] = total;
+    // A SIMD group owns all eight K splits for its eight output columns.
+    // Keep the ordered sum in registers instead of exchanging partials.
+    const uint row = (tile.x * 8 + sg) * 8 + l.fn;
+    for (uint split = 0; split < 8; ++split) {
+      float2 acc[2] = {0, 0};
+      nano_expert_steps<4096, 8>(x, w, row, split * 8, l, acc);
+      total += acc[0] + acc[1];
     }
+    if (live) dst[row / 2] = total;
   }
 }
 

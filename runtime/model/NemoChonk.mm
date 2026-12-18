@@ -745,7 +745,7 @@ class Nano {
     extra = Graph(work.size());
     const bool grouped = rows > layout::rows;
     const uint32_t tile = mpp ? 16 : 8;
-    const uint32_t w2 = mpp ? 48 : 96;
+    const uint32_t w2 = mpp ? 48 : 12;
     for (size_t i = 0; i < work.size(); ++i) {
       auto d = work[i];
       auto &name = d.pipelineName;
