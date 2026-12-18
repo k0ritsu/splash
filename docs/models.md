@@ -62,8 +62,12 @@ present. Metal memory increases as new experts are selected.
 
 | Input | Prompt tokens | First token | Decode steps | Tokens/s | Metal GiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Russian chat | 24 | 12.93 s | 56 | 3.53 | 22.32 |
-| English completion | 6 | 5.74 s | 11 | 2.91 | 14.08 |
+| Russian chat | 24 | 3.09 s | 56 | 17.16 | 22.32 |
+| English completion | 6 | 1.60 s | 11 | 13.89 | 14.08 |
+
+The [NemoChonk performance report](nemochonk-performance.md) includes
+the fixed 32-step benchmark, per-token profiling commands, numerical
+checks and the effect of each optimization.
 
 Native and CPU reference top-1 matched at all positions for `1 1000 1234`
 and the English completion prompt, and at 23 of 24 positions for the Russian
