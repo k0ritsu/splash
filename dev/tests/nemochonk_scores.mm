@@ -17,7 +17,7 @@ int main() {
     auto library = [device newLibraryWithURL:[NSURL fileURLWithPath:@"build/splash.metallib"] error:&error];
     auto queue = [device newCommandQueue];
     auto alloc = [&](size_t bytes) { return [device newBufferWithLength:bytes options:MTLResourceStorageModeShared]; };
-    for (unsigned start : {2044u, 4095u, 65531u}) {
+    for (unsigned start : {2044u, 4095u, 65531u, 98298u, 131071u}) {
       const unsigned rows = 13, stride = (start + rows + 31) & ~31u;
       auto q = alloc(rows * 512 * 2), k = alloc(stride * 128 * 2), weights = alloc(rows * 4 * 4);
       auto pos = alloc(8), scores = alloc(rows * stride * 4), ids = alloc(rows * 2048 * 4);
