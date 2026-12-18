@@ -188,26 +188,41 @@ kernel void nano_scores(device const float *x, device const float *cache, device
   scores[h * 2048 + t] = score / 16.f;
 }
 
+// One group per head. The first SIMD group prepares the 64 probabilities
+// once for all 256 channels. Keep both sums in key order and round only
+// the numerator weights to BF16.
 kernel void nano_attention(device const float *scores, device const float *cache, device const uint *position,
-                           device bfloat *out, device const float2 *table, uint i [[thread_position_in_grid]]) {
+                           device bfloat *out, device const float2 *table, uint i [[thread_position_in_grid]],
+                           uint lane [[thread_index_in_threadgroup]]) {
+  threadgroup float weights[64], scale, denominator;
   const uint count = position[1] + 1;
   scores += (i / 256) * 2048;
+  cache += 256 + lane;
   float maximum = -INFINITY, total = 0, y = 0;
   for (uint start = 0; start < count; start += 64) {
-    const uint end = min(start + 64, count);
-    float next = maximum;
-    for (uint t = start; t < end; ++t) next = max(next, scores[t]);
-    const float rescale = start ? exponential(maximum - next, table) : 0.f;
-    total *= rescale;
-    y *= rescale;
-    maximum = next;
-    for (uint t = start; t < end; ++t) {
-      const float prob = exponential(scores[t] - maximum, table);
-      total += prob;
-      y += bf(prob) * cache[t * 512 + 256 + i % 256];
+    const uint n = min(64u, count - start);
+    if (lane < 32) {
+      const float lo = lane < n ? scores[start + lane] : -INFINITY;
+      const float hi = lane + 32 < n ? scores[start + lane + 32] : -INFINITY;
+      const float next = max(maximum, simd_max(max(lo, hi)));
+      if (!lane) scale = start ? exponential(maximum - next, table) : 0.f;
+      maximum = next;
+      weights[lane] = lane < n ? exponential(lo - maximum, table) : 0.f;
+      weights[lane + 32] = lane + 32 < n ? exponential(hi - maximum, table) : 0.f;
     }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (!lane) {
+      total *= scale;
+#pragma unroll 16
+      for (uint j = 0; j < n; ++j) total += weights[j];
+      denominator = total;
+    }
+    y *= scale;
+#pragma unroll 16
+    for (uint j = 0; j < n; ++j) y += bf(weights[j]) * cache[(start + j) * 512];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
   }
-  out[i] = mx(bf(precise::divide(y, total)));
+  out[i] = mx(bf(precise::divide(y, denominator)));
 }
 
 kernel void nano_snapshot(device const float *streams, device float *trace, uint i [[thread_position_in_grid]]) {
