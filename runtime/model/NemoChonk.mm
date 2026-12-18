@@ -328,6 +328,15 @@ class Nano {
       const float t = dt[h] + bias[h];
       const float decay = std::exp(-std::exp(a[h]) * (t > 20 ? t : std::log1p(std::exp(t))));
       auto matrix = std::span(state.recurrent).subspan(h * dk * dv, dk * dv);
+      // Store [key, value] so independent values vectorize without
+      // reassociating the 128 terms of each dot product.
+      auto product = [&](View vector) {
+#pragma clang fp contract(off)
+        std::array<float, dv> sums{};
+        for (int i = 0; i < dk; ++i)
+          for (int j = 0; j < dv; ++j) sums[j] += matrix[i * dv + j] * vector[i];
+        return sums;
+      };
       for (float &z : matrix) z *= decay;
       // Only the first update decays the state. The query reads after all three.
       for (int step = h * steps; step < (h + 1) * steps; ++step) {
@@ -335,17 +344,17 @@ class Nano {
         const float inv = 1.f / std::sqrt(dot(key, key) + 1e-6f);
         for (float &z : key) z *= inv;
         const float strength = sigmoid(beta[step]);
-        for (int j = 0; j < dv; ++j) {
-          auto row = matrix.subspan(j * dk, dk);
-          const float delta = strength * (v[step * dv + j] - dot(row, key));
-          for (int i = 0; i < dk; ++i) row[i] += delta * key[i];
-        }
+        auto delta = product(key);
+        for (int j = 0; j < dv; ++j) delta[j] = strength * (v[step * dv + j] - delta[j]);
+        for (int i = 0; i < dk; ++i)
+          for (int j = 0; j < dv; ++j) matrix[i * dv + j] += delta[j] * key[i];
       }
       auto query = View(q).subspan(h * dk, dk);
       const float inv = 1.f / std::sqrt((dot(query, query) + 1e-6f) * dk);
       auto y = std::span(gate).subspan(h * dv, dv);
+      const auto response = product(query);
       for (int j = 0; j < dv; ++j)
-        y[j] = bf(dot(matrix.subspan(j * dk, dk), query) * inv) * (y[j] * sigmoid(y[j]));
+        y[j] = bf(response[j] * inv) * (y[j] * sigmoid(y[j]));
       norm(y, View(scale).subspan(h * dv, dv));
     }
     profile.gdp += profile.now() - started;
