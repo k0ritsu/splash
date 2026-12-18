@@ -4,7 +4,7 @@
 #include "model/Bfloat16.hpp"
 #include "model/GgufPreparation.hpp"
 #include "model/SafetensorsCheckpoint.hpp"
-#include "ops/Linear.hpp"
+#include "ops/NanoGemv.hpp"
 #include "ops/NanoActivation.hpp"
 
 #import <Foundation/Foundation.h>
@@ -199,8 +199,7 @@ class Nano {
   void project(metal::CommandGraph &graph, const metal::MetalBuffer &x, const std::string &name,
                uint32_t n, Mode mode, uint32_t offset = 0) {
     auto y = gpu.view(output, offset * 4, n * 4);
-    ops::addGgufFloat(graph, x, matrix(name, n, x.sizeBytes() / 2, mode), y, 1, n, 0,
-                      ops::FloatOutput::Float32, ops::FloatTile::Simdgroup);
+    ops::addNanoGemv(graph, x, matrix(name, n, x.sizeBytes() / 2, mode), y);
   }
 
   Row result(uint32_t n, uint32_t offset = 0, bool round = true) {
