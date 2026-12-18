@@ -790,7 +790,7 @@ class Nano {
         d.threadgroups.x *= 8;
       } else if (name == "nano_gdp" && fast && rows >= 32) {
         name = "nano_gdp_simd";
-        d.threadgroups.x = 24 * 64;
+        d.threadgroups.x = 24 * 16;
       } else if (name != "nano_conv" && name != "nano_gdp") {
         if (name == "nano_bank") name = "nano_bank_gemm";
         d.threadgroups.z = rows;

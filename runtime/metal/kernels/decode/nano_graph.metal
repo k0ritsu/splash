@@ -249,25 +249,38 @@ kernel void nano_gdp(device const float *x, device const float *params, device f
   }
 }
 
-// One SIMD group per value channel. The three updates remain causal.
-// SIMD reduction changes dot-product order, so only the opt-in path uses it.
+// Four channels share a SIMD group. Each eight-lane reduction owns
+// 128 state values, with the three rank-one updates kept in order.
+inline float nano_dot8(thread const float4 *v, device const float4 *key) {
+  float sum = 0;
+#pragma unroll
+  for (uint j = 0; j < 4; ++j) sum += dot(v[j], key[j * 8]);
+  for (ushort d = 4; d; d >>= 1) sum += simd_shuffle_xor(sum, d);
+  return sum;
+}
+
 kernel void nano_gdp_simd(device const float *x, device const float *params, device float *state, device float *y,
                           device const float2 *table, device const uint *position,
-                          uint i [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-  const uint h = i / 64;
-  device float *m = state + h * 8192 + i % 64 + lane * 4 * 64;
-  float4 v(m[0], m[64], m[128], m[192]);
+                          uint tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  const uint i = tile * 4 + lane / 8, h = i / 64;
+  device float *m = state + h * 8192 + i % 64 + lane % 8 * 4 * 64;
+  float4 v[4];
+#pragma unroll
+  for (uint j = 0; j < 16; ++j) v[j / 4][j % 4] = m[(j / 4 * 32 + j % 4) * 64];
   for (uint row = 0; row < position[1]; ++row) {
-    v *= params[96 + h];
-    device const float4 *qk = reinterpret_cast<device const float4 *>(x) + lane;
+#pragma unroll
+    for (uint j = 0; j < 4; ++j) v[j] *= params[96 + h];
+    device const float4 *qk = reinterpret_cast<device const float4 *>(x) + lane % 8;
+#pragma unroll
     for (uint t = h * 3; t < h * 3 + 3; ++t) {
-      const float4 key = qk[768 + t * 32];
-      const float sum = simd_sum(dot(v, key));
+      auto key = qk + 768 + t * 32;
+      const float sum = nano_dot8(v, key);
       const float delta = params[24 + t] * (x[12288 + t * 64 + i % 64] - sum);
-      v = fma(float4(delta), key, v);
+#pragma unroll
+      for (uint j = 0; j < 4; ++j) v[j] = fma(float4(delta), key[j * 8], v[j]);
     }
-    const float response = simd_sum(dot(v, qk[h * 32]));
-    if (!lane) {
+    const float response = nano_dot8(v, qk + h * 32);
+    if (!(lane % 8)) {
       const float gate = bf(x[16992 + i]);
       y[i] = bf(response * params[h]) * (gate * logistic(gate, table));
     }
@@ -275,7 +288,8 @@ kernel void nano_gdp_simd(device const float *x, device const float *params, dev
     params += nano_layout::parameters;
     y += nano_layout::scratch;
   }
-  for (uint j = 0; j < 4; ++j) m[j * 64] = v[j];
+#pragma unroll
+  for (uint j = 0; j < 16; ++j) m[(j / 4 * 32 + j % 4) * 64] = v[j / 4][j % 4];
 }
 
 kernel void nano_kv(device const float *x, device float *cache, device const uint *position,
