@@ -88,6 +88,7 @@ kernel void nano_select(device const float *scores, device const uint *position,
   threadgroup Scratch x;
   for (uint i = tid; i < 4096; i += kThreads) atomic_store_explicit(x.bins + i, 0u, memory_order_relaxed);
   threadgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll 8
   for (uint i = tid; i < n; i += kThreads) increment(x.bins, key(scores[i]) >> 20);
   uint3 cut = threshold<4096>(x, kTop, tid, sg, lane);
   uint prefix = cut.x << 20;
@@ -95,6 +96,7 @@ kernel void nano_select(device const float *scores, device const uint *position,
     // Pack each SIMD group's matches independently. Only groups that
     // overflow their cache need to read scores again for the low bits.
     uint cached = 0;
+#pragma unroll 8
     for (uint base = sg * 32; base < n; base += kThreads) {
       const uint i = base + lane;
       const uint v = i < n ? key(scores[i]) : 0u;
@@ -126,6 +128,7 @@ kernel void nano_select(device const float *scores, device const uint *position,
   const uint span = ((n + kThreads - 1) / kThreads) * 32;
   const uint first = sg * span, end = min(first + span, n);
   uint eligible = 0, equal = 0;
+#pragma unroll 8
   for (uint i = first + lane; i < end; i += 32) {
     const uint v = key(scores[i]);
     eligible += v >= prefix;
@@ -138,6 +141,7 @@ kernel void nano_select(device const float *scores, device const uint *position,
   uint ties = simd_sum(earlier.y);
   uint offset = simd_sum(earlier.x) + min(ties, cut.y);
   const uint lower = (1u << lane) - 1u;
+#pragma unroll 8
   for (uint base = first; base < end; base += 32) {
     const uint i = base + lane;
     const uint v = i < end ? key(scores[i]) : 0u;
