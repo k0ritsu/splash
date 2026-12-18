@@ -24,11 +24,22 @@ and duration of subsequent steps, and allocated Metal memory on stderr.
 This path supports up to 2048 tokens total, including the requested output.
 Within the checkpoint's DSA top-k every causal position is visible. The decoder
 uses full NoPE multi-query attention in those layers and three sequential
-Gated DeltaProduct updates per token in the recurrent layers. It loads routed
-experts on demand and retains them for the sequence. Memory grows with the
+Gated DeltaProduct updates per token in the recurrent layers. By default it
+loads routed experts on demand and retains them for the sequence. Memory grows with the
 number of distinct experts used. The full set of text projection weights
 takes about 52.4 GiB. This command runs independently of the HTTP server,
 with no vision, MTP, DFlash, or persistent prefix cache.
+
+For a Mac with enough free unified memory, set `SPLASH_NANO_RESIDENT=1`
+to preload the text weights and run one Metal graph per position. On the
+128 GiB M5 Max this used 53.06 GiB of Metal allocations plus host memory
+and temporary loading buffers. Startup takes longer, especially for short
+requests. The GPU picks the ten experts and returns one greedy ID. Prompt
+positions still run sequentially.
+
+```sh
+SPLASH_NANO_RESIDENT=1 ./splash generate --model-dir "$MODEL" --raw --prompt 'The capital of France is'
+```
 
 To compare the native residuals after all 72 sublayers, final normalization,
 logits and greedy IDs against the CPU PyTorch translation of the
