@@ -176,7 +176,7 @@ class Nano {
     }
     ids = storage(2 * layout::rows * layout::routes, "expert IDs and slot maps");
     factors = gpu.allocateBuffer(layout::rows * layout::routes * 4, metal::BufferStorage::Shared, "expert factors");
-    expertInput = gpu.allocateBuffer(layout::rows * layout::activation * 2, metal::BufferStorage::Shared, "expert inputs");
+    expertInput = storage(layout::rows * layout::activation / 2, "expert inputs");
     expertOutput = gpu.allocateBuffer(layout::rows * layout::activation * 4, metal::BufferStorage::Shared, "expert outputs");
     embeddings = load("tok_embeddings", vocab, width, false);
     for (size_t layer = 0; layer < pattern.size(); ++layer) {
@@ -323,10 +323,19 @@ class Nano {
     auto y = gpu.view(output, offset * 4, n * 4);
     const uint32_t k = x.sizeBytes() / 2;
     const auto &w = matrix(name, n, k, mode);
-    if (!banks.empty() && mode == Mode::MXFP8)
-      graph.add("nano_gemv_mxfp8", {x, w, y}, k, {n / 8, 1, 1}, {256, 1, 1});
-    else
-      ops::addNanoGemv(graph, x, w, y, n, mode == Mode::Expert);
+    ops::addNanoGemv(graph, x, w, y, n, mode == Mode::Expert);
+  }
+
+  metal::MetalBuffer projectionRows(uint32_t offset, uint32_t n) {
+    return gpu.view(output, offset * 4, ops::rowBytes(layout::rows, layout::projection, n, 4));
+  }
+
+  // Bind the whole row extent for both graphs. The projection width is
+  // independent of the activation stride used for an eight-row tile.
+  void gpuProject(uint32_t k, const std::string &name, uint32_t n, Mode mode, uint32_t offset = 0) {
+    const auto &w = matrix(name, n, k, mode);
+    decode.add(mode == Mode::MXFP8 ? "nano_gemv_mxfp8" : "nano_gemv_bf16",
+               {input, w, projectionRows(offset, n)}, k, {n / 8, 1, 1}, {256, 1, 1});
   }
 
   Row result(uint32_t n, uint32_t offset = 0, bool round = true) {
@@ -512,7 +521,7 @@ class Nano {
   }
 
   void activate(metal::CommandGraph &graph, uint32_t count, bool expert) {
-    ops::addNanoActivation(graph, gpu.view(output, 0, count * 4), gpu.view(input, 0, count * 2), count, expert);
+    ops::addNanoActivation(graph, output, input, count, expert);
   }
 
   void ffn(metal::CommandGraph &graph, const std::string &p, const Row &x, uint32_t hidden) {
@@ -544,7 +553,7 @@ class Nano {
   void routeGpu(metal::CommandGraph &graph, const std::string &p) {
     graph.add("nano_route", {output, constant(p + "router_biases", 512), ids, factors, expTable},
               {1, 1, 1}, {32, 1, 1});
-    graph.add("nano_latent", {gpu.view(output, 512 * 4, 768 * 4), expertInput, ids}, {3, 1, 1});
+    graph.add("nano_latent", {projectionRows(512, 768), expertInput, ids}, {3, 1, 1});
     graph.add("nano_bank", {expertInput, banks.at(p + "experts.w1"), expertOutput, ids}, 768u,
               {128, 10, 1}, {128, 1, 1});
     ops::addNanoActivation(graph, expertOutput, expertInput, 40960, true);
@@ -620,20 +629,19 @@ class Nano {
     std::array<std::array<float, 4>, 3> params{};
     for (int j = 0; j < 3; ++j)
       params[j] = {2.f * sigmoid(gain[j]), 1.f - .1f * sigmoid(-forget[j]), float(routed), 0};
-    decode.add("nano_write", {streams, output, gpu.view(output, 4096 * 4, width * 4)}, params, {36, 1, 1});
+    decode.add("nano_write", {streams, output, projectionRows(4096, width)}, params, {36, 1, 1});
   }
 
   void gpuGdp(const std::string &p) {
-    auto x = gpu.view(input, 0, width * 2);
     uint32_t offset = 0;
     for (auto [name, n] : {std::pair{"wq", 3072u}, {"wk", 9216u}, {"wv", 4608u},
                            {"w_beta", 72u}, {"w_decay", 24u}, {"wo_gate", 1536u}}) {
-      project(decode, x, p + name, n, Mode::BF16, offset);
+      gpuProject(width, p + name, n, Mode::BF16, offset);
       offset += n;
     }
     offset = 0;
     for (auto [name, n] : {std::pair{"q", 3072u}, {"k", 9216u}, {"v", 4608u}}) {
-      decode.add("nano_conv", {gpu.view(output, offset * 4, n * 4), storage(n * 4, "conv history"),
+      decode.add("nano_conv", {projectionRows(offset, n), storage(n * 4, "conv history"),
                                constant(p + name + "_conv1d.weight", n, 4), expTable, position}, {n / 256, 1, 1});
       offset += n;
     }
@@ -654,20 +662,19 @@ class Nano {
     decode.add("nano_gdp", {output, params, storage(24 * 8192, "GDP state"), scratch, expTable, position},
                {48, 1, 1}, {32, 1, 1});
     gpuNorm(scratch, p + "o_norm", 64, 24, false);
-    project(decode, gpu.view(input, 0, 1536 * 2), p + "wo", width, Mode::BF16);
+    gpuProject(1536, p + "wo", width, Mode::BF16);
   }
 
   void gpuAttention(const std::string &p) {
-    auto x = gpu.view(input, 0, width * 2);
-    project(decode, x, p + "wq", 4096, Mode::MXFP8);
-    project(decode, x, p + "wk", 256, Mode::MXFP8, 4096);
-    project(decode, x, p + "wv", 256, Mode::MXFP8, 4352);
+    gpuProject(width, p + "wq", 4096, Mode::MXFP8);
+    gpuProject(width, p + "wk", 256, Mode::MXFP8, 4096);
+    gpuProject(width, p + "wv", 256, Mode::MXFP8, 4352);
     auto cache = storage(context * 512, "KV cache");
     auto scores = storage(layout::rows * layout::scores, "attention scores");
     decode.add("nano_kv", {output, cache, position}, {4, 1, 1}, {128, 1, 1});
     decode.add("nano_scores", {output, cache, position, scores}, {context / 16, 1, 1});
     decode.add("nano_attention", {scores, cache, position, input, expTable}, {16, 1, 1});
-    project(decode, gpu.view(input, 0, 4096 * 2), p + "wo", width, Mode::MXFP8);
+    gpuProject(4096, p + "wo", width, Mode::MXFP8);
   }
 
   void buildGraph(bool observe) {
@@ -676,7 +683,6 @@ class Nano {
     scratch = storage(layout::rows * layout::scratch, "normalization");
     if (observe) trace = storage(layout::rows * layout::trace, "trace");
     decode.add("nano_embed", {embeddings, position, streams}, {36, 1, 1});
-    auto x = gpu.view(input, 0, width * 2);
     for (size_t i = 0; i < pattern.size(); ++i) {
       const char kind = pattern[i];
       const bool mixer = kind == 'M' || kind == '*';
@@ -684,8 +690,8 @@ class Nano {
       const auto branch = p + (mixer ? "attention" : "ffn");
       if (mixer && pattern[i + 1] == 'E') {
         gpuRead(p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm", false);
-        project(decode, x, p + "gate", 512, Mode::BF16);
-        project(decode, x, p + "routed_expert_down_proj", 768, Mode::BF16, 512);
+        gpuProject(width, p + "gate", 512, Mode::BF16);
+        gpuProject(width, p + "routed_expert_down_proj", 768, Mode::BF16, 512);
         routeGpu(decode, p);
       }
       gpuRead(branch + "_connection.reader", branch + "_norm", kind != 'M');
@@ -696,22 +702,23 @@ class Nano {
       } else {
         const auto f = p + (kind == 'E' ? "shared_experts" : "ffn.ffn");
         const uint32_t hidden = kind == 'E' ? 4096 : 12288;
-        project(decode, x, f + ".w1", hidden, Mode::MXFP8);
+        gpuProject(width, f + ".w1", hidden, Mode::MXFP8);
         activate(decode, hidden, false);
-        project(decode, gpu.view(input, 0, hidden * 2), f + ".w2", width, Mode::MXFP8);
+        gpuProject(hidden, f + ".w2", width, Mode::MXFP8);
         if (kind == 'E') {
           decode.add("nano_sum", {expertOutput, factors, scratch}, {3, 1, 1});
           gpuNorm(scratch, p + "routed_expert_norm", 768, 1, false);
-          project(decode, gpu.view(input, 0, 768 * 2), p + "routed_expert_up_proj", width, Mode::BF16, 4096);
+          gpuProject(768, p + "routed_expert_up_proj", width, Mode::BF16, 4096);
         }
       }
       gpuWrite(branch + "_connection.writer", kind == 'E');
       if (observe)
-        decode.add("nano_snapshot", {streams, gpu.view(trace, i * width * 12, width * 12)}, {36, 1, 1});
+        decode.add("nano_snapshot", {streams, gpu.view(trace, i * layout::streams * 4,
+                     ops::rowBytes(layout::rows, layout::trace, layout::streams, 4))}, {36, 1, 1});
     }
     body = decode.dispatches().size();
     gpuRead("wide_residual_readout", "norm", false);
-    project(decode, x, "output", vocab, Mode::Float);
+    gpuProject(width, "output", vocab, Mode::Float);
     auto partial = storage(layout::rows * 512, "logit shard winners");
     winner = storage(layout::rows, "next token");
     decode.add("nano_argmax", {output, partial, winner}, 0u, {256, 1, 1}, {32, 1, 1});
@@ -749,8 +756,9 @@ class Nano {
     stepIndex += rows;
     auto work = decode.dispatches();
     if (rows > 1) {
-      if (prefill.front().threadgroups.z != rows)
+      if (prefill.front().threadgroups.z != rows) {
         for (auto i : rowDispatches) prefill[i].threadgroups.z = rows;
+      }
       work = prefill;
     }
     if (!predict && !observe) work = work.first(body);
@@ -782,14 +790,13 @@ class Nano {
 
 public:
   Nano(const std::filesystem::path &directory, const std::filesystem::path &library)
-      : gpu(library.string()), checkpoint(directory),
-        input(gpu.allocateBuffer(10 * 4096 * 2, metal::BufferStorage::Shared, "activation")),
-        output(gpu.allocateBuffer(vocab * 4, metal::BufferStorage::Shared, "projection")) {
-    if (const auto *mode = std::getenv("SPLASH_NANO_RESIDENT"); mode && std::string_view(mode) == "1") {
-      input = gpu.allocateBuffer(layout::rows * layout::activation * 2, metal::BufferStorage::Shared, "prompt input");
-      output = storage(layout::rows * layout::projection, "prompt projections");
-      preload();
-    }
+      : gpu(library.string()), checkpoint(directory) {
+    const auto *mode = std::getenv("SPLASH_NANO_RESIDENT");
+    const bool resident = mode && std::string_view(mode) == "1";
+    const uint32_t rows = resident ? layout::rows : 1;
+    input = storage(rows * layout::activation / 2, "activation");
+    output = storage(rows * layout::projection, "projection");
+    if (resident) preload();
   }
 
   ~Nano() {

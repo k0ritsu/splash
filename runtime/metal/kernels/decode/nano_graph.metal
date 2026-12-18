@@ -79,7 +79,7 @@ kernel void nano_route(device const float *x, device const float *bias, device u
     const float top = simd_max(ranks[best]);
     const uint id = simd_min(ranks[best] == top ? best * 32 + lane : 512u);
     // A malformed score must never turn the sentinel into a bank offset.
-    if (id == 512) {
+    if (id == 512 || top == -INFINITY) {
       if (lane < 10) {
         // Keep ten distinct, in-range slots for the grouped projection.
         ids[lane] = lane;
@@ -249,7 +249,7 @@ kernel void nano_scores(device const float *x, device const float *cache, device
   x += row * nano_layout::projection;
   scores += row * nano_layout::scores;
   const uint t = i / 16, h = i % 16;
-  if (t > (position[0] + row)) return;
+  if (t > position[0] + row) return;
   float score = 0;
   for (uint j = 0; j < 256; ++j) score += bf(x[h * 256 + j]) * cache[t * 512 + j];
   scores[h * 2048 + t] = score / 16.f;
@@ -265,7 +265,7 @@ kernel void nano_attention(device const float *scores, device const float *cache
   scores += row * nano_layout::scores;
   out += row * nano_layout::activation;
   threadgroup float weights[64], scale, denominator;
-  const uint count = (position[0] + row) + 1;
+  const uint count = position[0] + row + 1;
   scores += (i / 256) * 2048;
   cache += 256 + lane;
   float maximum = -INFINITY, total = 0, y = 0;
@@ -310,7 +310,7 @@ kernel void nano_argmax(device const float *logits, device uint2 *partial, devic
   const uint group = tile.x, row = tile.z;
   logits += row * nano_layout::projection;
   partial += row * 256;
-  result += row * 1;
+  result += row;
   float best = -INFINITY;
   uint id = 0xffffffffu;
   for (uint j = lane; j < (finalPass ? 256u : 1024u); j += 32) {

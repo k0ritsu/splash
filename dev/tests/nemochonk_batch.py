@@ -114,7 +114,7 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
-    parser.add_argument("--lengths", type=int, nargs="+", default=[1, 7, 8, 9, 17, 65])
+    parser.add_argument("--lengths", type=int, nargs="+", default=[1, 7, 8, 9, 15, 17, 65])
     parser.add_argument(
         "--decode", type=int, default=8, help="steps after the first ID"
     )
