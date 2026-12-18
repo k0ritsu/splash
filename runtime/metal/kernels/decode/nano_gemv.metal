@@ -89,14 +89,58 @@ NANO_GEMV(nano_gemv_mxfp8, false, true)
 NANO_GEMV(nano_gemv_mxfp4, false, false)
 #undef NANO_GEMV
 
+// Each step covers 64 inputs. Retain the two independent MMA chains
+// across all steps in a split, unrolling W2 four steps at a time.
+template <uint k, uint Steps>
+inline void nano_expert_steps(device const nano_gemv::Eight *x, device const uchar *w, uint row,
+                              uint first, sgmatrix::Lane l, thread float2 (&acc)[2]) {
+  device const uchar *w0 = w + row * (k / 2);
+  device const uchar *sc = w + 4096 * 768 / 2 + row * (k / 32);
+#pragma unroll(4)
+  for (uint s = 0; s < Steps; ++s) {
+    const uint base = (first + s) * 8;
+    const auto a = x[base + l.fn], b = x[base + l.fn + 1];
+    const auto c0 = nano_gemv::Codes::load(w0, sc, base + l.fm);
+    const auto c1 = nano_gemv::Codes::load(w0 + k / 2, sc + k / 32, base + l.fm);
+#pragma unroll
+    for (uint j = 0; j < 8; ++j)
+      sgmatrix::mma_acc<float>(acc[j % 2], float2(a[j], b[j]), float2(c0[j], c1[j]));
+  }
+}
+
 // A bank contains 512 consecutive [codes, scales] pairs. Selection stays
 // on device. The second projection consumes one activation per selected row.
 kernel void nano_bank(device const nano_gemv::Eight *x, device const uchar *bank, device float2 *out,
-                      device const uint *ids, constant uint &k, uint2 grid [[threadgroups_per_grid]],
+                      device const uint *ids, constant uint &k,
                       uint2 tile [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
                       uint lane [[thread_index_in_simdgroup]]) {
+  const auto l = sgmatrix::lane_map(lane);
+  device const uchar *w = bank + ids[tile.y] * (4096 * 768 / 32 * 17);
+  if (k == 768) {
+    // W1 has four independent eight-row tiles per threadgroup. Each
+    // simdgroup sums all eight splits locally in their original 1,2 order.
+    const uint row = (tile.x * 4 + sg) * 8 + l.fn;
+    float2 total = 0;
+    for (uint first = 0; first < 12; first += 3) {
+      float2 one[2] = {float2(0), float2(0)}, two[2] = {float2(0), float2(0)};
+      nano_expert_steps<768, 1>(x, w, row, first, l, one);
+      nano_expert_steps<768, 2>(x, w, row, first + 1, l, two);
+      total += one[0] + one[1];
+      total += two[0] + two[1];
+    }
+    if (!l.fm) out[tile.y * 2048 + row / 2] = total;
+    return;
+  }
+
+  // W2 retains eight simdgroups per tile, one for each split.
   threadgroup float2 parts[32];
-  const uint bytes = grid.x * 8 * k / 32 * 17;
-  nano_gemv::project<false>(x + (k == 4096 ? tile.y * 512 : 0), bank + ids[tile.y] * bytes,
-                            out + tile.y * grid.x * 4, k, tile.x, grid.x, sg, lane, parts);
+  float2 acc[2] = {float2(0), float2(0)};
+  nano_expert_steps<4096, 8>(x + tile.y * 512, w, tile.x * 8 + l.fn, sg * 8, l, acc);
+  if (!l.fm) parts[sg * 4 + l.fn / 2] = acc[0] + acc[1];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (!sg && lane < 4) {
+    float2 total = 0;
+    for (uint i = 0; i < 8; ++i) total += parts[i * 4 + lane];
+    out[tile.y * 384 + tile.x * 4 + lane] = total;
+  }
 }

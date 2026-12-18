@@ -541,7 +541,7 @@ class Nano {
               {1, 1, 1}, {32, 1, 1});
     graph.add("nano_latent", {gpu.view(output, 512 * 4, 768 * 4), expertInput}, {3, 1, 1});
     graph.add("nano_bank", {expertInput, banks.at(p + "experts.w1"), expertOutput, ids}, 768u,
-              {512, 10, 1}, {256, 1, 1});
+              {128, 10, 1}, {128, 1, 1});
     ops::addNanoActivation(graph, expertOutput, expertInput, 40960, true);
     graph.add("nano_bank", {expertInput, banks.at(p + "experts.w2"), expertOutput, ids}, 4096u,
               {96, 10, 1}, {256, 1, 1});
