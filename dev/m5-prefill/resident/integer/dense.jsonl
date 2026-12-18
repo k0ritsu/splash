@@ -1,0 +1,14 @@
+{"name": "layers.0.attention.wq", "kind": "bf16", "bits": 8, "blocks": 294912, "exact": 0, "peak_relative_l2": 0.005352820477615524}
+{"name": "layers.0.attention.wq", "kind": "bf16", "bits": 4, "blocks": 294912, "exact": 0, "peak_relative_l2": 0.09704383413707104}
+{"name": "layers.5.attention.wq", "kind": "bf16", "bits": 8, "blocks": 393216, "exact": 0, "peak_relative_l2": 0.0053983869074571145}
+{"name": "layers.5.attention.wq", "kind": "bf16", "bits": 4, "blocks": 393216, "exact": 0, "peak_relative_l2": 0.0978896476109591}
+{"name": "layers.5.attention.wq", "kind": "mxfp8", "bits": 8, "blocks": 393216, "exact": 13202, "peak_relative_l2": 0.005484145964575723}
+{"name": "layers.5.attention.wq", "kind": "mxfp8", "bits": 4, "blocks": 393216, "exact": 0, "peak_relative_l2": 0.09896251555041648}
+{"name": "layers.5.shared_experts.w1", "kind": "bf16", "bits": 8, "blocks": 393216, "exact": 0, "peak_relative_l2": 0.0053898248859770665}
+{"name": "layers.5.shared_experts.w1", "kind": "bf16", "bits": 4, "blocks": 393216, "exact": 0, "peak_relative_l2": 0.09772854786714281}
+{"name": "layers.5.shared_experts.w1", "kind": "mxfp8", "bits": 8, "blocks": 393216, "exact": 13496, "peak_relative_l2": 0.005470574158784119}
+{"name": "layers.5.shared_experts.w1", "kind": "mxfp8", "bits": 4, "blocks": 393216, "exact": 0, "peak_relative_l2": 0.09883743593892823}
+{"name": "layers.5.shared_experts.w2", "kind": "bf16", "bits": 8, "blocks": 393216, "exact": 0, "peak_relative_l2": 0.005461298390633043}
+{"name": "layers.5.shared_experts.w2", "kind": "bf16", "bits": 4, "blocks": 393216, "exact": 0, "peak_relative_l2": 0.09836711828222719}
+{"name": "layers.5.shared_experts.w2", "kind": "mxfp8", "bits": 8, "blocks": 393216, "exact": 4717, "peak_relative_l2": 0.005522952380998191}
+{"name": "layers.5.shared_experts.w2", "kind": "mxfp8", "bits": 4, "blocks": 393216, "exact": 0, "peak_relative_l2": 0.09938454704835166}

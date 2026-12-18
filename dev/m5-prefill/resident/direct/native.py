@@ -26,11 +26,11 @@ def inputs():
     )
 
 
-def build(work):
+def build(work, observer=None):
     text = (ROOT / "runtime/model/NemoChonk.mm").read_text()
     marker = "        timing.gpuSeconds += seconds;"
     assert text.count(marker) == 1
-    observer = """        if (d.pipelineName == "nano_route") {
+    observer = observer or """        if (d.pipelineName == "nano_route") {
           auto *file = std::fopen(std::getenv("ROUTE_FILE"), "ab");
           if (!file) std::abort();
           const auto count = rows * layout::routes;

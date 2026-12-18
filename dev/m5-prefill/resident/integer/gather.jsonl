@@ -1,0 +1,2 @@
+{"mode": "mlx", "version": "0.32.5", "dtype": "mlx.core.bfloat16", "median_us": 3286.79196536541}
+{"mode": "omlx", "version": "0.32.5", "dtype": "mlx.core.bfloat16", "median_us": 3293.458139523864}

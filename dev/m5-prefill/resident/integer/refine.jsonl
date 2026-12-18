@@ -1,0 +1,11 @@
+{"mode": "ordered", "checked": 7864320, "different_bf16": 154, "rmse": 1.0372247069451209e-06, "max_abs": 0.0009765625}
+{"mode": "fast", "checked": 7864320, "different_bf16": 214, "rmse": 1.6893940071760607e-06, "max_abs": 0.001953125}
+{"mode": "adaptive", "checked": 7864320, "different_bf16": 0, "rmse": 0.0, "max_abs": 0.0}
+{"mode": "mlx", "checked": 7864320, "different_bf16": 214, "rmse": 1.6893940071760607e-06, "max_abs": 0.001953125}
+{"mode": "omlx", "checked": 7864320, "different_bf16": 214, "rmse": 1.6893940071760607e-06, "max_abs": 0.001953125}
+{"band": 0, "checked": 7864320, "selected": 627, "initial": 214, "remaining": 68, "introduced": 0}
+{"band": 4, "checked": 7864320, "selected": 1544, "initial": 214, "remaining": 49, "introduced": 0}
+{"band": 16, "checked": 7864320, "selected": 4455, "initial": 214, "remaining": 39, "introduced": 0}
+{"band": 64, "checked": 7864320, "selected": 15888, "initial": 214, "remaining": 34, "introduced": 0}
+{"band": 126, "checked": 7864320, "selected": 5779, "initial": 214, "remaining": 0, "introduced": 0}
+{"band": 124, "checked": 7864320, "selected": 17947, "initial": 214, "remaining": 0, "introduced": 0}
