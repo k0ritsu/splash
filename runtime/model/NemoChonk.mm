@@ -765,7 +765,12 @@ class Nano {
                     std::array<uint32_t, 4>{rows, n, k, 0}, {n / 64, (rows + 31) / 32, 1}, {64, 1, 1});
           d = extra.dispatches().back();
         } else {
-          name = fp8 ? "nano_gemm_mxfp8" : "nano_gemm_bf16";
+          if (rows >= 32 && n % 64 == 0) {
+            name = fp8 ? "nano_wide_mxfp8" : "nano_wide_bf16";
+            d.threadgroups.x = n / 64;
+          } else {
+            name = fp8 ? "nano_gemm_mxfp8" : "nano_gemm_bf16";
+          }
           d.threadgroups.y = (rows + 7) / 8;
         }
       } else if (name == "nano_bank" && grouped) {

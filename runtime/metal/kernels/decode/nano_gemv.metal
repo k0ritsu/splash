@@ -2,16 +2,9 @@
 #include "metal/kernels/common/nano_grouped.h"
 
 namespace nano_gemv {
-// As in gguf_float::project, each of eight simdgroups takes a contiguous
-// split of the 64-input steps. GEMV replicates one input row and keeps
-// row zero. GEMM uses all eight rows with the same accumulation order.
-template <bool BF16, bool FP8 = false, bool Batch = false>
-inline void project(device const Eight *x, device const uchar *w, device float2 *out, uint k, uint tile, uint tiles,
-                    uint sg, uint lane, threadgroup float2 *parts) {
-  const auto l = sgmatrix::lane_map(lane);
-  // In prefill the eight MMA rows consume distinct prompt activations.
-  // A partial tile can read padded rows, but only live rows enter state updates.
-  if constexpr (Batch) x += l.fm * (nano_layout::activation / 8);
+template <bool BF16, bool FP8>
+inline float2 partial(device const Eight *x, device const uchar *w, uint k, uint tile, uint tiles,
+                      uint sg, sgmatrix::Lane l) {
   const uint steps = k / 64, first = sg * steps / 8, last = (sg + 1) * steps / 8;
   const ulong stride = FP8 ? ulong(k) : BF16 ? ulong(k) * 2 : ulong(k / 2);
   device const uchar *w0 = w + (tile * 8 + l.fn) * stride, *w1 = w0 + stride;
@@ -46,9 +39,23 @@ inline void project(device const Eight *x, device const uchar *w, device float2 
         sgmatrix::mma_acc<float>(acc[j % 2], float2(a[j], b[j]), float2(c0[j], c1[j]));
     }
   }
+  return acc[0] + acc[1];
+}
+
+// As in gguf_float::project, each of eight simdgroups takes a contiguous
+// split of the 64-input steps. GEMV replicates one input row and keeps
+// row zero. GEMM uses all eight rows with the same accumulation order.
+template <bool BF16, bool FP8 = false, bool Batch = false>
+inline void project(device const Eight *x, device const uchar *w, device float2 *out, uint k, uint tile, uint tiles,
+                    uint sg, uint lane, threadgroup float2 *parts) {
+  const auto l = sgmatrix::lane_map(lane);
+  // In prefill the eight MMA rows consume distinct prompt activations.
+  // A partial tile can read padded rows, but only live rows enter state updates.
+  if constexpr (Batch) x += l.fm * (nano_layout::activation / 8);
+  const float2 sum = partial<BF16, FP8>(x, w, k, tile, tiles, sg, l);
   // Combine even and odd FP32 chains first, then add splits in order.
   if constexpr (Batch) {
-    parts[sg * 32 + lane] = acc[0] + acc[1];
+    parts[sg * 32 + lane] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (!sg) {
       float2 total = 0;
@@ -56,7 +63,7 @@ inline void project(device const Eight *x, device const uchar *w, device float2 
       out[l.fm * (nano_layout::projection / 2) + tile * 4 + l.fn / 2] = total;
     }
   } else {
-    if (!l.fm) parts[sg * 4 + l.fn / 2] = acc[0] + acc[1];
+    if (!l.fm) parts[sg * 4 + l.fn / 2] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (!sg && lane < 4) {
       float2 total = 0;
@@ -84,6 +91,24 @@ NANO_GEMV(nano_gemv_mxfp4, false, false, false)
 NANO_GEMV(nano_gemm_bf16, true, false, true)
 NANO_GEMV(nano_gemm_mxfp8, false, true, true)
 #undef NANO_GEMV
+
+// With many prompt rows there are enough independent tiles to run all
+// eight splits in one SIMD group, without a threadgroup reduction.
+#define NANO_WIDE(Name, FP8)                                                                               \
+  kernel void Name(device const nano_gemv::Eight *x, device const uchar *w, device float2 *out,             \
+                   constant uint &k, uint2 grid [[threadgroups_per_grid]], uint2 tile [[threadgroup_position_in_grid]], \
+                   uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {   \
+    const auto l = sgmatrix::lane_map(lane);                                                               \
+    const uint row = tile.y * 8 + l.fm, col = tile.x * 8 + sg;                                             \
+    x += row * (nano_layout::activation / 8);                                                              \
+    float2 total = 0;                                                                                      \
+    for (uint split = 0; split < 8; ++split)                                                               \
+      total += nano_gemv::partial<!FP8, FP8>(x, w, k, col, grid.x * 8, split, l);                          \
+    out[row * (nano_layout::projection / 2) + col * 4 + l.fn / 2] = total;                                 \
+  }
+NANO_WIDE(nano_wide_bf16, false)
+NANO_WIDE(nano_wide_mxfp8, true)
+#undef NANO_WIDE
 
 // A bank contains 512 consecutive [codes, scales] pairs. Selection stays
 // on device. The second projection consumes one activation per selected row.
