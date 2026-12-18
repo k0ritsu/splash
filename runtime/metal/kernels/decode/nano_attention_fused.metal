@@ -41,26 +41,15 @@ __attribute__((always_inline)) inline void store_block(device bfloat4 *out, thre
 }
 } // namespace nano_fused
 
-// Pack eight adjacent cache rows together. Each SIMD load of K or V
-// then reads consecutive vectors, including on the padded final tile.
-kernel void nano_pack_kv(device const float4 *cache, device const uint *position, device bfloat4 *packed,
-                         uint i [[thread_position_in_grid]]) {
-  const uint row = i / 128, j = i % 128, end = position[0] + position[1];
-  if (row >= ((end + 63) & ~63u)) return;
-  const uint base = (row / 8) * 1024;
-  const uint offset = j < 64 ? j / 8 * 64 + (row % 8) * 8 + j % 8
-                             : 512 + (j - 64) / 4 * 32 + (row % 8) * 4 + j % 4;
-  packed[base + offset] = row < end ? bfloat4(cache[i]) : bfloat4(0);
-}
-
 // Dispatch (2, 1, rows) groups of 32 after nano_kv. Eight heads of one
 // token share a causal prefix, so neither the Q tile nor the mask has a
 // partial row. Keep Q, online softmax and the full 8x256 output in registers.
 kernel void nano_attention_fused(device const float4 *x, device const bfloat4 *cache,
                                  device const uint *position, device bfloat4 *out,
-                                 uint3 tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+                                 device const uint *selected, uint3 tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
   const auto l = sgmatrix::lane_map(lane);
-  const uint head = tile.x * 8 + l.fm, count = position[0] + tile.z + 1;
+  const uint head = tile.x * 8 + l.fm, visible = position[0] + tile.z + 1;
+  const uint count = min(visible, 2048u);
   x += tile.z * (nano_layout::projection / 4) + head * 64 + l.fn;
   out += tile.z * (nano_layout::activation / 4) + head * 64 + l.fn / 2;
 
@@ -78,13 +67,23 @@ kernel void nano_attention_fused(device const float4 *x, device const bfloat4 *c
   float maximum = -INFINITY, total = 0;
   float2 y[32] = {};
   for (uint start = 0; start < count; start += 64) {
+    // Gather the same selected rows in both products. Clamp dense tail
+    // loads before masking so a final partial tile never reads past KV.
+    uint ka[8], kb[8], val[8];
+#pragma unroll
+    for (uint t = 0; t < 8; ++t) {
+      const uint j = start + t * 8;
+      ka[t] = visible > 2048 ? selected[tile.z * 2048 + j + l.fn] : min(j + l.fn, count - 1);
+      kb[t] = visible > 2048 ? selected[tile.z * 2048 + j + l.fn + 1] : min(j + l.fn + 1, count - 1);
+      val[t] = visible > 2048 ? selected[tile.z * 2048 + j + l.fm] : min(j + l.fm, count - 1);
+    }
     float2 s[8] = {};
 #pragma unroll
     for (uint i = 0; i < 8; ++i) {
 #pragma unroll
       for (uint t = 0; t < 8; ++t) {
-        const uint index = (start / 8 + t) * 1024 + i * 64 + l.fn * 8 + l.fm;
-        const bfloat4 a = cache[index], b = cache[index + 8];
+        const uint index = i * 8 + l.fm;
+        const bfloat4 a = cache[ka[t] * 128 + index], b = cache[kb[t] * 128 + index];
 #pragma unroll
         for (uint j = 0; j < 4; ++j)
           sgmatrix::mma_acc<bfloat>(s[t], q[i * 4 + j], bfloat2(a[j], b[j]));
@@ -119,7 +118,7 @@ kernel void nano_attention_fused(device const float4 *x, device const bfloat4 *c
       float2 a = y[i * 2] * correction, b = y[i * 2 + 1] * correction;
 #pragma unroll
       for (uint t = 0; t < 8; ++t) {
-        const bfloat4 v = cache[(start / 8 + t) * 1024 + 512 + i * 32 + l.fm * 4 + l.fn / 2];
+        const bfloat4 v = cache[val[t] * 128 + 64 + i * 4 + l.fn / 2];
         sgmatrix::mma_acc<bfloat>(a, weights[t], bfloat2(v.xy));
         sgmatrix::mma_acc<bfloat>(b, weights[t], bfloat2(v.zw));
       }

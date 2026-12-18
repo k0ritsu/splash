@@ -6,6 +6,8 @@
 
 namespace splash::model {
 
+inline constexpr unsigned nanoContext = 1u << 20;
+
 // A single text sequence. The optional observer receives the residual streams
 // after each sublayer, then the final norm and logits, for numerical checks.
 using ObserveRow = std::function<void(std::span<const float>)>;

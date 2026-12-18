@@ -29,11 +29,11 @@ namespace {
 namespace layout = nano_layout;
 using Row = std::vector<float>;
 using View = std::span<const float>;
-constexpr int width = 3072, vocab = 262144, context = 2048;
+constexpr int width = 3072, vocab = 262144, topK = 2048;
 constexpr std::string_view pattern = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-";
 
 static_assert(layout::trace == pattern.size() * 3 * width && layout::projection == vocab);
-static_assert(layout::scores == 16 * context);
+static_assert(layout::scores == 16 * topK);
 
 void checkConfig(const std::filesystem::path &directory) {
   NSData *data = [NSData dataWithContentsOfFile:@((directory / "params.json").c_str())];
@@ -44,10 +44,13 @@ void checkConfig(const std::filesystem::path &directory) {
       if (![object[key] isEqual:expected[key]]) return false;
     return true;
   };
-  if (!matches(p, @{@"dim": @(width), @"vocab_size": @(vocab), @"hybrid_layer_pattern": @(pattern.data()),
+  if (!matches(p, @{@"dim": @(width), @"max_position_embeddings": @(nanoContext), @"vocab_size": @(vocab), @"hybrid_layer_pattern": @(pattern.data()),
                     @"nope": @"nope", @"norm_eps": @(1e-5), @"n_heads": @16, @"n_kv_heads": @1, @"head_dim": @256,
                     @"ffn_type": @"squared_relu", @"squared_relu_tanh_clamp_scale": @16}) ||
-      !matches(p[@"dsa"], @{@"topk": @(context), @"fp8_kv_cache": @YES}) ||
+      !matches(p[@"quantization"], @{@"quantize_indexer_q_projection": @YES}) ||
+      !matches(p[@"dsa"], @{@"topk": @(topK), @"fp8_kv_cache": @YES, @"fp8_indexer": @YES,
+                            @"head_dim": @128, @"n_heads": @4, @"rope_head_dim": @0, @"match_nope": @YES,
+                            @"norm_eps": @(1e-6), @"ssmax_scaling": @NO}) ||
       !matches(p[@"moe"], @{@"num_experts": @512, @"num_experts_per_tok": @10, @"routed_scale": @3.16,
                             @"expert_latent_dim": @768, @"expert_latent_rms_norm": @YES, @"shortcut_moe_pos1": @YES,
                             @"use_load_balancing_bias": @YES, @"router_bias_space": @"score",
@@ -672,15 +675,28 @@ class Nano {
     gpuProject(1536, p + "wo", width, Mode::BF16);
   }
 
+  // All eight layers share transient scores and selected positions. Each
+  // layer owns its KV and index keys for the entire sequence.
+  uint32_t cacheRows;
+  Buffer indexScores, selected;
+
+#include "NanoIndexer.inc"
+
   void gpuAttention(const std::string &p) {
+    if (cacheRows > topK) {
+      auto index = gpuIndexer(p, cacheRows);
+      decode.add("nano_index_scores", {index.q, index.k, index.weights, position, indexScores},
+                 cacheRows, {cacheRows / 32, 1, 1}, {32, 1, 1});
+      decode.add("nano_select", {indexScores, position, selected}, cacheRows, {1, 1, 1}, {512, 1, 1});
+    }
     gpuProject(width, p + "wq", 4096, Mode::MXFP8);
     gpuProject(width, p + "wk", 256, Mode::MXFP8, 4096);
     gpuProject(width, p + "wv", 256, Mode::MXFP8, 4352);
-    auto cache = storage(context * 512, "KV cache");
+    auto cache = storage(cacheRows * 256, "BF16 KV cache");
 
     decode.add("nano_kv", {output, cache, position}, {4, 1, 1}, {128, 1, 1});
-    decode.add("nano_scores", {output, cache, position, scores}, {context / 16, 1, 1});
-    decode.add("nano_attention", {scores, cache, position, input, expTable}, {16, 1, 1});
+    decode.add("nano_scores", {output, cache, position, scores, selected}, {topK / 16, 1, 1});
+    decode.add("nano_attention", {scores, cache, position, input, expTable, selected}, {16, 1, 1});
     gpuProject(4096, p + "wo", width, Mode::MXFP8);
   }
 
@@ -695,6 +711,12 @@ class Nano {
       const auto slots = mpp ? 2 * nano_grouped::capacity(capacity, 32) : nano_grouped::capacity(capacity, 8);
       groups = storage(slots * sizeof(nano_grouped::Group) / 4, "expert groups");
       indirect = storage(6, "expert grids");
+    }
+    if (cacheRows > topK) {
+      indexScores = storage(size_t(capacity) * cacheRows, "DSA scores");
+      selected = storage(capacity * topK, "DSA indices");
+    } else {
+      selected = storage(1, "unused dense indices");
     }
     position = storage(2 + capacity, "prompt start, count and IDs");
     streams = storage(capacity * layout::streams, "residuals");
@@ -714,7 +736,7 @@ class Nano {
                                   projectionRows(512, 768), expertInput, expertOutput, banks.at(p + "experts.w1"),
                                   banks.at(p + "experts.w2"), adaptive);
       }
-      gpuRead(branch + "_connection.reader", branch + "_norm", kind != 'M');
+      gpuRead(branch + "_connection.reader", branch + "_norm", kind != 'M' && (kind != '*' || cacheRows <= topK));
       if (kind == 'M') {
         gpuGdp(p + "attention.");
       } else if (kind == '*') {
@@ -827,13 +849,12 @@ class Nano {
       } else if (name == "nano_write" && fast && rows >= 32) {
         name = "nano_write_fast";
         d.threadgroups = {3, 1, rows};
+      } else if (name == "nano_index_scores") {
+        d.threadgroups.z = (rows + 7) / 8;
       } else if (name == "nano_scores" && fast && rows >= 32) {
-        // The score buffer is idle during fused attention. Repack the
-        // visible prefix without changing the persistent FP32 cache.
-        extra.add("nano_pack_kv", {d.buffers[1].buffer, position, scores}, {context, 1, 1}, {128, 1, 1});
-        d = extra.dispatches().back();
+        continue;
       } else if (name == "nano_attention" && fast && rows >= 32) {
-        extra.add("nano_attention_fused", {output, scores, position, input},
+        extra.add("nano_attention_fused", {output, d.buffers[1].buffer, position, input, selected},
                   {2, 1, rows}, {32, 1, 1});
         d = extra.dispatches().back();
       } else if (name == "nano_conv" && fast && rows >= 32) {
@@ -911,10 +932,10 @@ class Nano {
   }
 
 public:
-  Nano(const std::filesystem::path &directory, const std::filesystem::path &library, uint32_t promptRows)
-      : gpu(library.string()), checkpoint(directory) {
+  Nano(const std::filesystem::path &directory, const std::filesystem::path &library, uint32_t promptRows, uint32_t totalRows)
+      : gpu(library.string()), checkpoint(directory), cacheRows((totalRows + 31) / 32 * 32) {
     const auto *mode = std::getenv("SPLASH_NANO_RESIDENT");
-    const bool resident = mode && std::string_view(mode) == "1";
+    const bool resident = totalRows > topK || (mode && std::string_view(mode) == "1");
     const auto enabled = [](const char *key) {
       const auto value = std::getenv(key);
       return value && std::string_view(value) == "1";
@@ -924,14 +945,16 @@ public:
                      enabled("SPLASH_NANO_MPP")))
       throw std::invalid_argument("Adaptive requires resident mode without FAST, TENSOR or MPP");
     if (resident) {
-      window = context;
+      window = topK;
       if (const char *v = std::getenv("SPLASH_NANO_WINDOW")) {
         const auto end = v + std::strlen(v);
         const auto result = std::from_chars(v, end, window);
-        if (result.ec != std::errc{} || result.ptr != end || !window || window > context)
+        if (result.ec != std::errc{} || result.ptr != end || !window || window > topK)
           throw std::invalid_argument("expected SPLASH_NANO_WINDOW in 1..2048");
       }
-      window = std::min(window, promptRows);
+      // Bound the FP32 indexer slab to 2 GiB even at one million keys.
+      const uint32_t budgetRows = ((1u << 29) / cacheRows) & ~7u;
+      window = std::min({window, promptRows, budgetRows});
       capacity = (window + 7) / 8 * 8;
       fast = enabled("SPLASH_NANO_FAST");
       useTensor = fast || enabled("SPLASH_NANO_TENSOR");
@@ -1032,12 +1055,12 @@ public:
 void generateTextSequence(const std::filesystem::path &directory, const std::filesystem::path &library,
                           std::span<const int> prompt, int limit, int eos, const std::function<void(int)> &emit,
                           const ObserveRow &observe) {
-  if (prompt.empty() || limit <= 0 || prompt.size() + limit > context || eos < 0 || eos >= vocab ||
+  if (prompt.empty() || limit <= 0 || prompt.size() + limit > nanoContext || eos < 0 || eos >= vocab ||
       std::ranges::any_of(prompt, [](int t) { return t < 0 || t >= vocab; }))
-    throw std::invalid_argument("expected valid token IDs and at most 2048 tokens including generation");
+    throw std::invalid_argument("expected valid token IDs and at most 1048576 tokens including generation");
   checkConfig(directory);
   const auto start = AwakeClock::now();
-  Nano model(directory, library, prompt.size());
+  Nano model(directory, library, prompt.size(), prompt.size() + limit);
   const bool resident = model.prepareResident(bool(observe));
   const auto prepared = AwakeClock::now();
   int next = model.promptSteps(prompt, observe);

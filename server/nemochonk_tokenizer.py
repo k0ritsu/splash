@@ -111,9 +111,9 @@ def main():
                     prompt, reasoning_effort=args.reasoning_effort
                 )
             )
-            if args.max_tokens < 1 or len(ids) + args.max_tokens > 2048:
+            if args.max_tokens < 1 or len(ids) + args.max_tokens > 1048576:
                 parser.error(
-                    f"{len(ids)} prompt tokens plus requested generation must fit in 2048 tokens"
+                    f"{len(ids)} prompt tokens plus requested generation must fit in 1048576 tokens"
                 )
             result = subprocess.run(
                 [

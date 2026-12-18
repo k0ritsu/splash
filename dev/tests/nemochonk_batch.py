@@ -120,9 +120,9 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     if args.decode < 1 or any(
-        n < 1 or n + 1 + args.decode > 2048 for n in args.lengths
+        n < 1 or n + 1 + args.decode > 1048576 for n in args.lengths
     ):
         parser.error(
-            "Use positive lengths and decode steps with room for the first ID in 2048 tokens"
+            "Use positive lengths and decode steps with room for the first ID in 1048576 tokens"
         )
     check(args)

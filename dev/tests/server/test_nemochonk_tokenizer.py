@@ -48,10 +48,10 @@ class NemoChonkTokenizerTests(unittest.TestCase):
 
     def test_generate_rejects_context_overflow_before_launch(self):
         result = self.cli(
-            "generate", "--engine", "missing", "--max-tokens", "2047", stdin="Hello"
+            "generate", "--engine", "missing", "--max-tokens", "1048575", stdin="Hello"
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("must fit in 2048 tokens", result.stderr)
+        self.assertIn("must fit in 1048576 tokens", result.stderr)
 
     def test_chat_default_matches_nano_reference(self):
         settings = [3745, 69242, 1322, 7435, 1719, 1449, 1557, 1418, 34037, 23665]
@@ -112,7 +112,7 @@ class NativeTextInputTests(unittest.TestCase):
             ("-1", 1),
             ("262144", 1),
             ("1", 0),
-            ("1 2", 2047),
+            ("1 2", 1048575),
         ]:
             with self.subTest(prompt=prompt, limit=limit):
                 result = subprocess.run(
@@ -122,5 +122,5 @@ class NativeTextInputTests(unittest.TestCase):
                     capture_output=True,
                 )
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("2048 tokens", result.stderr)
+                self.assertIn("1048576 tokens", result.stderr)
                 self.assertEqual(result.stdout, "")

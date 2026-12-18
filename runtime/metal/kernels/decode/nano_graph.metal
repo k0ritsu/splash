@@ -385,7 +385,7 @@ kernel void nano_gdp_wy(device const nano_wy::Token *tokens [[buffer(1)]], devic
   for (uint j = 0; j < 16; ++j) m[(j / 4 * 32 + j % 4) * 64] = st[j / 4][j % 4];
 }
 
-kernel void nano_kv(device const float *x, device float *cache, device const uint *position,
+kernel void nano_kv(device const float *x, device bfloat *cache, device const uint *position,
                     uint3 tid [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
   const uint i = tid.x, row = tid.z;
   x += row * nano_layout::projection;
@@ -398,32 +398,34 @@ kernel void nano_kv(device const float *x, device float *cache, device const uin
   const float m = frexp(max(max(peaks[0], peaks[1]), max(peaks[2], peaks[3])), e);
   frexp(v, a);
   const int step = max(a - 4, e - 18 + int(m > .875f));
-  cache[(position[0] + row) * 512 + i] = ldexp(rint(ldexp(v, -step)), step);
+  cache[(position[0] + row) * 512 + i] = bfloat(ldexp(rint(ldexp(v, -step)), step));
 }
 
-kernel void nano_scores(device const float *x, device const float *cache, device const uint *position,
-                        device float *scores, uint3 tid [[thread_position_in_grid]]) {
+kernel void nano_scores(device const float *x, device const bfloat *cache, device const uint *position,
+                        device float *scores, device const uint *selected, uint3 tid [[thread_position_in_grid]]) {
   const uint i = tid.x, row = tid.z;
   x += row * nano_layout::projection;
   scores += row * nano_layout::scores;
   const uint t = i / 16, h = i % 16;
   if (t > position[0] + row) return;
+  const uint key = position[0] + row < 2048 ? t : selected[row * 2048 + t];
   float score = 0;
-  for (uint j = 0; j < 256; ++j) score += bf(x[h * 256 + j]) * cache[t * 512 + j];
+  for (uint j = 0; j < 256; ++j) score += bf(x[h * 256 + j]) * float(cache[key * 512 + j]);
   scores[h * 2048 + t] = score / 16.f;
 }
 
 // One group per head. The first SIMD group prepares the 64 probabilities
 // once for all 256 channels. Keep both sums in key order and round only
 // the numerator weights to BF16.
-kernel void nano_attention(device const float *scores, device const float *cache, device const uint *position,
-                           device bfloat *out, device const float2 *table, uint3 tid [[thread_position_in_grid]],
+kernel void nano_attention(device const float *scores, device const bfloat *cache, device const uint *position,
+                           device bfloat *out, device const float2 *table, device const uint *selected,
+                           uint3 tid [[thread_position_in_grid]],
                            uint lane [[thread_index_in_threadgroup]]) {
   const uint i = tid.x, row = tid.z;
   scores += row * nano_layout::scores;
   out += row * nano_layout::activation;
   threadgroup float weights[64], scale, denominator;
-  const uint count = position[0] + row + 1;
+  const uint visible = position[0] + row + 1, count = min(visible, 2048u);
   scores += (i / 256) * 2048;
   cache += 256 + lane;
   float maximum = -INFINITY, total = 0, y = 0;
@@ -447,7 +449,10 @@ kernel void nano_attention(device const float *scores, device const float *cache
     }
     y *= scale;
 #pragma unroll 16
-    for (uint j = 0; j < n; ++j) y += bf(weights[j]) * cache[(start + j) * 512];
+    for (uint j = 0; j < n; ++j) {
+      const uint key = visible <= 2048 ? start + j : selected[row * 2048 + start + j];
+      y += bf(weights[j]) * float(cache[key * 512]);
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
   out[i] = mx(bf(precise::divide(y, denominator)));

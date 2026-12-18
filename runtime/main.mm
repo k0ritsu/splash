@@ -535,7 +535,7 @@ int generateText(int argc, char **argv, const std::string &library) {
   const int limit = number(argv[3]), eos = number(argv[4]);
   std::vector<int> prompt;
   for (std::string word; std::cin >> word;) {
-    if (prompt.size() >= 2048) throw std::invalid_argument("too many prompt tokens");
+    if (prompt.size() >= model::nanoContext) throw std::invalid_argument("too many prompt tokens");
     prompt.push_back(number(word));
   }
   model::ObserveRow observe;
