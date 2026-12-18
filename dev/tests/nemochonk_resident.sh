@@ -28,9 +28,10 @@ cmp "$tmp/ids" "$tmp/gpu-ids"
 test "$(wc -l < "$tmp/ids")" -eq 33
 awk '/^nano / {
   ++steps
+  if (steps == 1 ? $0 !~ / rows=6$/ : $0 !~ / rows=1$/) exit 1
   if ($0 !~ / commands=1 /) exit 1
   if (steps > 1 && $0 !~ / load=0.000 MiB=0.00 /) exit 1
-} END { if (steps != 38) exit 1 }' "$tmp/profile"
+} END { if (steps != 33) exit 1 }' "$tmp/profile"
 tail -1 "$tmp/profile"
 
 check_trace "$prompt $(head -18 "$tmp/ids" | tr '\n' ' ')"

@@ -1,3 +1,4 @@
+#include "metal/kernels/common/nano_layout.h"
 #include <metal_stdlib>
 using namespace metal;
 #pragma clang fp reassociate(off)
@@ -32,14 +33,22 @@ inline bfloat mx(float v) {
   return bfloat(ldexp(rint(ldexp(v, -step)), step));
 }
 
-kernel void nano_latent(device const float *x, device bfloat *y, uint i [[thread_position_in_grid]]) {
+kernel void nano_latent(device const float *x, device bfloat *y, uint3 tid [[thread_position_in_grid]]) {
+  const uint i = tid.x, row = tid.z;
+  x += row * nano_layout::projection;
+  y += row * nano_layout::activation;
   y[i] = mx(float(bfloat(x[i])));
 }
 
 // Keep one candidate per lane per round of the selection. Bias affects
 // ranking only. Resolve ties by the lowest original expert index.
 kernel void nano_route(device const float *x, device const float *bias, device uint *ids, device float *factors,
-                       device const float2 *table, uint lane [[thread_index_in_simdgroup]]) {
+                       device const float2 *table, uint lane [[thread_index_in_simdgroup]],
+                       uint3 tile [[threadgroup_position_in_grid]]) {
+  const uint row = tile.z;
+  x += row * nano_layout::projection;
+  ids += row * nano_layout::routes;
+  factors += row * nano_layout::routes;
   float scores[16], ranks[16], selected[10], total = 0;
   for (uint j = 0; j < 16; ++j) {
     scores[j] = logistic(x[j * 32 + lane], table);
@@ -70,19 +79,29 @@ kernel void nano_route(device const float *x, device const float *bias, device u
 inline float bf(float x) { return float(bfloat(x)); }
 
 kernel void nano_embed(device const bfloat *embedding, device const uint *position, device float *streams,
-                       uint i [[thread_position_in_grid]]) {
-  streams[i] = float(embedding[position[0] * 3072 + i % 3072]);
+                       uint3 tid [[thread_position_in_grid]]) {
+  const uint i = tid.x, row = tid.z;
+  streams += row * nano_layout::streams;
+  streams[i] = float(embedding[position[2 + row] * 3072 + i % 3072]);
 }
 
 kernel void nano_write(device float *streams, device const float *x, device const float *extra,
-                       constant float4 *params, uint i [[thread_position_in_grid]]) {
+                       constant float4 *params, uint3 tid [[thread_position_in_grid]]) {
+  const uint i = tid.x, row = tid.z;
+  streams += row * nano_layout::streams;
+  x += row * nano_layout::projection;
+  extra += row * nano_layout::projection;
   const float4 p = params[i / 3072];
   const float delta = bf(x[i % 3072]) + (p.z ? bf(extra[i % 3072]) : 0.f);
   streams[i] = bf(fma(delta, p.x, streams[i] * p.y));
 }
 
 kernel void nano_sum(device const float *experts, device const float *factors, device float *x,
-                     uint i [[thread_position_in_grid]]) {
+                     uint3 tid [[thread_position_in_grid]]) {
+  const uint i = tid.x, row = tid.z;
+  experts += row * nano_layout::activation;
+  factors += row * nano_layout::routes;
+  x += row * nano_layout::scratch;
   float sum = 0;
   for (uint j = 0; j < 10; ++j) sum = fma(factors[j], bf(experts[j * 768 + i]), sum);
   x[i] = bf(sum);
@@ -109,7 +128,10 @@ inline void normalize(threadgroup float *staged, device const float *w, device b
 }
 
 kernel void nano_norm(device const float *x, device const float *w, device bfloat *out, constant uint2 &params,
-                      uint group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+                      uint3 tile [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  const uint group = tile.x, row = tile.z;
+  x += row * nano_layout::scratch;
+  out += row * nano_layout::activation;
   threadgroup float staged[769];
   const uint n = params.x, offset = group * n;
   for (uint i = lane; i < n; i += 256) staged[i] = x[offset + i];
@@ -118,7 +140,11 @@ kernel void nano_norm(device const float *x, device const float *w, device bfloa
 
 // Read all three streams straight into the ordered RMS reduction.
 kernel void nano_read_norm(device const float *streams, device const float *w, device bfloat *out,
-                           constant float4 &mix, uint lane [[thread_index_in_threadgroup]]) {
+                           constant float4 &mix, uint lane [[thread_index_in_threadgroup]],
+                           uint3 tile [[threadgroup_position_in_grid]]) {
+  const uint row = tile.z;
+  streams += row * nano_layout::streams;
+  out += row * nano_layout::activation;
   threadgroup float staged[3073];
   for (uint i = lane; i < 3072; i += 256)
     staged[i] = bf(streams[i] * mix.x + streams[3072 + i] * mix.y + streams[6144 + i] * mix.z);
@@ -126,16 +152,22 @@ kernel void nano_read_norm(device const float *streams, device const float *w, d
 }
 
 kernel void nano_conv(device float *x, device float4 *history, device const float4 *weights,
-                      device const float2 *table, uint i [[thread_position_in_grid]]) {
-  const float4 h = float4(history[i].yzw, bf(x[i])), w = weights[i];
-  history[i] = h;
-  const float y = h.x * w.x + h.y * w.y + h.z * w.z + h.w * w.w;
-  x[i] = bf(y * logistic(y, table));
+                      device const float2 *table, device const uint *position, uint i [[thread_position_in_grid]]) {
+  for (uint row = 0; row < position[1]; ++row) {
+    const float4 h = float4(history[i].yzw, bf(x[i])), w = weights[i];
+    history[i] = h;
+    const float y = h.x * w.x + h.y * w.y + h.z * w.z + h.w * w.w;
+    x[i] = bf(y * logistic(y, table));
+    x += nano_layout::projection;
+  }
 }
 
 // Mixer layout in floats: Q, three K, three V, beta, dt, gate.
 kernel void nano_gdp_prepare(device float *x, device float *params, device const float *decays,
-                             device const float2 *table, uint i [[thread_position_in_grid]]) {
+                             device const float2 *table, uint3 tid [[thread_position_in_grid]]) {
+  const uint i = tid.x, row = tid.z;
+  x += row * nano_layout::projection;
+  params += row * nano_layout::parameters;
   device float *v = x + i * 128;
   float sum = 0;
   for (uint j = 0; j < 128; ++j) sum += v[j] * v[j];
@@ -150,29 +182,36 @@ kernel void nano_gdp_prepare(device float *x, device float *params, device const
 }
 
 kernel void nano_gdp(device const float *x, device const float *params, device float *state, device float *y,
-                     device const float2 *table, uint i [[thread_position_in_grid]]) {
-  const uint h = i / 64;
-  device float *m = state + h * 8192 + i % 64;
-  float values[128];
-  for (uint j = 0; j < 128; ++j) values[j] = m[j * 64] * params[96 + h];
-  for (uint t = h * 3; t < h * 3 + 3; ++t) {
-    device const float *key = x + 3072 + t * 128;
-    float sum = 0;
-    for (uint j = 0; j < 128; ++j) sum += values[j] * key[j];
-    const float delta = params[24 + t] * (x[12288 + t * 64 + i % 64] - sum);
-    for (uint j = 0; j < 128; ++j) values[j] = fma(delta, key[j], values[j]);
+                     device const float2 *table, device const uint *position, uint i [[thread_position_in_grid]]) {
+  for (uint row = 0; row < position[1]; ++row) {
+    const uint h = i / 64;
+    device float *m = state + h * 8192 + i % 64;
+    float values[128];
+    for (uint j = 0; j < 128; ++j) values[j] = m[j * 64] * params[96 + h];
+    for (uint t = h * 3; t < h * 3 + 3; ++t) {
+      device const float *key = x + 3072 + t * 128;
+      float sum = 0;
+      for (uint j = 0; j < 128; ++j) sum += values[j] * key[j];
+      const float delta = params[24 + t] * (x[12288 + t * 64 + i % 64] - sum);
+      for (uint j = 0; j < 128; ++j) values[j] = fma(delta, key[j], values[j]);
+    }
+    float response = 0;
+    for (uint j = 0; j < 128; ++j) {
+      m[j * 64] = values[j];
+      response += values[j] * x[h * 128 + j];
+    }
+    const float gate = bf(x[16992 + i]);
+    y[i] = bf(response * params[h]) * (gate * logistic(gate, table));
+    x += nano_layout::projection;
+    params += nano_layout::parameters;
+    y += nano_layout::scratch;
   }
-  float response = 0;
-  for (uint j = 0; j < 128; ++j) {
-    m[j * 64] = values[j];
-    response += values[j] * x[h * 128 + j];
-  }
-  const float gate = bf(x[16992 + i]);
-  y[i] = bf(response * params[h]) * (gate * logistic(gate, table));
 }
 
 kernel void nano_kv(device const float *x, device float *cache, device const uint *position,
-                    uint i [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+                    uint3 tid [[thread_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  const uint i = tid.x, row = tid.z;
+  x += row * nano_layout::projection;
   threadgroup float peaks[4];
   const float v = bf(x[4096 + i]);
   const float peak = simd_max(abs(v));
@@ -182,13 +221,16 @@ kernel void nano_kv(device const float *x, device float *cache, device const uin
   const float m = frexp(max(max(peaks[0], peaks[1]), max(peaks[2], peaks[3])), e);
   frexp(v, a);
   const int step = max(a - 4, e - 18 + int(m > .875f));
-  cache[position[1] * 512 + i] = ldexp(rint(ldexp(v, -step)), step);
+  cache[(position[0] + row) * 512 + i] = ldexp(rint(ldexp(v, -step)), step);
 }
 
 kernel void nano_scores(device const float *x, device const float *cache, device const uint *position,
-                        device float *scores, uint i [[thread_position_in_grid]]) {
+                        device float *scores, uint3 tid [[thread_position_in_grid]]) {
+  const uint i = tid.x, row = tid.z;
+  x += row * nano_layout::projection;
+  scores += row * nano_layout::scores;
   const uint t = i / 16, h = i % 16;
-  if (t > position[1]) return;
+  if (t > (position[0] + row)) return;
   float score = 0;
   for (uint j = 0; j < 256; ++j) score += bf(x[h * 256 + j]) * cache[t * 512 + j];
   scores[h * 2048 + t] = score / 16.f;
@@ -198,10 +240,13 @@ kernel void nano_scores(device const float *x, device const float *cache, device
 // once for all 256 channels. Keep both sums in key order and round only
 // the numerator weights to BF16.
 kernel void nano_attention(device const float *scores, device const float *cache, device const uint *position,
-                           device bfloat *out, device const float2 *table, uint i [[thread_position_in_grid]],
+                           device bfloat *out, device const float2 *table, uint3 tid [[thread_position_in_grid]],
                            uint lane [[thread_index_in_threadgroup]]) {
+  const uint i = tid.x, row = tid.z;
+  scores += row * nano_layout::scores;
+  out += row * nano_layout::activation;
   threadgroup float weights[64], scale, denominator;
-  const uint count = position[1] + 1;
+  const uint count = (position[0] + row) + 1;
   scores += (i / 256) * 2048;
   cache += 256 + lane;
   float maximum = -INFINITY, total = 0, y = 0;
@@ -231,15 +276,22 @@ kernel void nano_attention(device const float *scores, device const float *cache
   out[i] = mx(bf(precise::divide(y, denominator)));
 }
 
-kernel void nano_snapshot(device const float *streams, device float *trace, uint i [[thread_position_in_grid]]) {
+kernel void nano_snapshot(device const float *streams, device float *trace, uint3 tid [[thread_position_in_grid]]) {
+  const uint i = tid.x, row = tid.z;
+  streams += row * nano_layout::streams;
+  trace += row * nano_layout::trace;
   trace[i] = streams[i];
 }
 
 // Reduce 256 shards and then their winners. A non-finite logit wins
 // with an invalid index, preserving the host error even for -inf or NaN.
 kernel void nano_argmax(device const float *logits, device uint2 *partial, device uint *result,
-                        constant uint &finalPass, uint group [[threadgroup_position_in_grid]],
+                        constant uint &finalPass, uint3 tile [[threadgroup_position_in_grid]],
                         uint lane [[thread_index_in_simdgroup]]) {
+  const uint group = tile.x, row = tile.z;
+  logits += row * nano_layout::projection;
+  partial += row * 256;
+  result += row * 1;
   float best = -INFINITY;
   uint id = 0xffffffffu;
   for (uint j = lane; j < (finalPass ? 256u : 1024u); j += 32) {

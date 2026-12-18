@@ -27,13 +27,15 @@ def measure(binary, model, length):
         for line in result.stderr.splitlines()
         if line.startswith("nano ")
     ]
-    if not phases or not decode or len(steps) != length + 32:
+    # Old sequential builds have one row per command and omit the field.
+    rows = [int(s.get("rows", 1)) for s in steps]
+    if not phases or not decode or sum(rows[:-32]) != length or rows[-32:] != [1] * 32:
         raise RuntimeError("Incomplete run or early EOS")
     if any(int(s["commands"]) != 1 or float(s["MiB"]) for s in steps):
         raise RuntimeError("Expected one submission and no weight loads per step")
     setup, prefill = map(float, phases.groups())
     seconds = float(decode[1])
-    gpu = statistics.mean(float(s["gpu"]) for s in steps[length:])
+    gpu = statistics.mean(float(s["gpu"]) for s in steps[-32:])
     print(
         f"{length},{setup:.6f},{prefill:.6f},{length/prefill:.2f},"
         f"{seconds:.3f},{32/seconds:.2f},{gpu:.3f},{32*gpu/seconds/10:.2f}",

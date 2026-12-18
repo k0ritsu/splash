@@ -1,3 +1,4 @@
+#include "metal/kernels/common/nano_layout.h"
 #include <metal_stdlib>
 
 using namespace metal;
@@ -6,7 +7,10 @@ using namespace metal;
 kernel void nano_activation(device const float *x [[buffer(0)]],
                             device ushort *y [[buffer(1)]],
                             constant uint &expert [[buffer(2)]],
-                            uint i [[thread_position_in_grid]]) {
+                            uint3 tid [[thread_position_in_grid]]) {
+  const uint i = tid.x;
+  x += tid.z * (expert ? nano_layout::activation : nano_layout::projection);
+  y += tid.z * nano_layout::activation;
   // Match roundBfloat16 before ReLU. Keep NaNs out of the block maximum
   // and restore their quieted payloads after quantization.
   const uint bits = as_type<uint>(x[i]);

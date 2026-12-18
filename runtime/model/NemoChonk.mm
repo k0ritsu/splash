@@ -1,6 +1,7 @@
 #include "TextGeneration.hpp"
 
 #include "AwakeClock.hpp"
+#include "metal/kernels/common/nano_layout.h"
 #include "model/Bfloat16.hpp"
 #include "model/SafetensorsCheckpoint.hpp"
 #include "model/SsdReaders.hpp"
@@ -22,10 +23,14 @@
 namespace splash::model {
 namespace {
 
+namespace layout = nano_layout;
 using Row = std::vector<float>;
 using View = std::span<const float>;
 constexpr int width = 3072, vocab = 262144, context = 2048;
 constexpr std::string_view pattern = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-";
+
+static_assert(layout::trace == pattern.size() * 3 * width && layout::projection == vocab);
+static_assert(layout::scores == 16 * context);
 
 void checkConfig(const std::filesystem::path &directory) {
   NSData *data = [NSData dataWithContentsOfFile:@((directory / "params.json").c_str())];
@@ -100,12 +105,12 @@ struct Profile {
 
   double now() const { return enabled ? awakeMilliseconds() : 0; }
 
-  void report() const {
+  void report(unsigned rows = 1) const {
     if (enabled)
       std::fprintf(stderr, "nano wall=%.3f load=%.3f MiB=%.2f submit=%.3f gpu=%.3f expert_gpu=%.3f head_gpu=%.3f "
-                           "quant=%.3f gdp=%.3f attention=%.3f commands=%u dispatches=%u\n",
+                           "quant=%.3f gdp=%.3f attention=%.3f commands=%u dispatches=%u rows=%u\n",
                    now() - start, load, loaded / 1048576., submit, gpu, expertGpu, headGpu, quant, gdp, attention,
-                   commands, dispatches);
+                   commands, dispatches, rows);
   }
 };
 
@@ -169,10 +174,10 @@ class Nano {
       *table++ = float(e);
       *table++ = float(e - float(e));
     }
-    ids = gpu.allocateBuffer(40, metal::BufferStorage::Shared, "expert ids");
-    factors = gpu.allocateBuffer(40, metal::BufferStorage::Shared, "expert factors");
-    expertInput = gpu.allocateBuffer(40960 * 2, metal::BufferStorage::Shared, "expert inputs");
-    expertOutput = gpu.allocateBuffer(40960 * 4, metal::BufferStorage::Shared, "expert outputs");
+    ids = gpu.allocateBuffer(layout::rows * layout::routes * 4, metal::BufferStorage::Shared, "expert ids");
+    factors = gpu.allocateBuffer(layout::rows * layout::routes * 4, metal::BufferStorage::Shared, "expert factors");
+    expertInput = gpu.allocateBuffer(layout::rows * layout::activation * 2, metal::BufferStorage::Shared, "expert inputs");
+    expertOutput = gpu.allocateBuffer(layout::rows * layout::activation * 4, metal::BufferStorage::Shared, "expert outputs");
     embeddings = load("tok_embeddings", vocab, width, false);
     for (size_t layer = 0; layer < pattern.size(); ++layer) {
       if (pattern[layer] != 'E') continue;
@@ -583,6 +588,9 @@ class Nano {
   using Buffer = metal::MetalBuffer;
   using Graph = metal::CommandGraph;
   Graph decode{1200};
+  // Copies share bindings and parameter storage with the immutable decode graph.
+  std::vector<metal::ComputeDispatch> prefill;
+  std::vector<size_t> rowDispatches;
   Buffer position, streams, scratch, trace, winner;
   uint32_t stepIndex = 0;
   size_t body = 0;
@@ -626,7 +634,7 @@ class Nano {
     offset = 0;
     for (auto [name, n] : {std::pair{"q", 3072u}, {"k", 9216u}, {"v", 4608u}}) {
       decode.add("nano_conv", {gpu.view(output, offset * 4, n * 4), storage(n * 4, "conv history"),
-                               constant(p + name + "_conv1d.weight", n, 4), expTable}, {n / 256, 1, 1});
+                               constant(p + name + "_conv1d.weight", n, 4), expTable, position}, {n / 256, 1, 1});
       offset += n;
     }
     // dt is BF16. Tabulate the host softplus and double exponential for
@@ -641,9 +649,9 @@ class Nano {
         dst[i] = std::exp(-std::exp(a[h]) * (t > 20 ? t : std::log1p(std::exp(t))));
       }
     });
-    auto params = storage(120, "GDP parameters");
+    auto params = storage(layout::rows * layout::parameters, "GDP parameters");
     decode.add("nano_gdp_prepare", {output, params, decays, expTable}, {3, 1, 1}, {32, 1, 1});
-    decode.add("nano_gdp", {output, params, storage(24 * 8192, "GDP state"), scratch, expTable},
+    decode.add("nano_gdp", {output, params, storage(24 * 8192, "GDP state"), scratch, expTable, position},
                {48, 1, 1}, {32, 1, 1});
     gpuNorm(scratch, p + "o_norm", 64, 24, false);
     project(decode, gpu.view(input, 0, 1536 * 2), p + "wo", width, Mode::BF16);
@@ -655,7 +663,7 @@ class Nano {
     project(decode, x, p + "wk", 256, Mode::MXFP8, 4096);
     project(decode, x, p + "wv", 256, Mode::MXFP8, 4352);
     auto cache = storage(context * 512, "KV cache");
-    auto scores = storage(context * 16, "attention scores");
+    auto scores = storage(layout::rows * layout::scores, "attention scores");
     decode.add("nano_kv", {output, cache, position}, {4, 1, 1}, {128, 1, 1});
     decode.add("nano_scores", {output, cache, position, scores}, {context / 16, 1, 1});
     decode.add("nano_attention", {scores, cache, position, input, expTable}, {16, 1, 1});
@@ -663,10 +671,10 @@ class Nano {
   }
 
   void buildGraph(bool observe) {
-    position = storage(2, "token and position");
-    streams = storage(3 * width, "residuals");
-    scratch = storage(width, "normalization");
-    if (observe) trace = storage(3 * width * pattern.size(), "trace");
+    position = storage(2 + layout::rows, "prompt start, count and IDs");
+    streams = storage(layout::rows * layout::streams, "residuals");
+    scratch = storage(layout::rows * layout::scratch, "normalization");
+    if (observe) trace = storage(layout::rows * layout::trace, "trace");
     decode.add("nano_embed", {embeddings, position, streams}, {36, 1, 1});
     auto x = gpu.view(input, 0, width * 2);
     for (size_t i = 0; i < pattern.size(); ++i) {
@@ -704,42 +712,70 @@ class Nano {
     body = decode.dispatches().size();
     gpuRead("wide_residual_readout", "norm", false);
     project(decode, x, "output", vocab, Mode::Float);
-    auto partial = storage(512, "logit shard winners");
-    winner = storage(1, "next token");
+    auto partial = storage(layout::rows * 512, "logit shard winners");
+    winner = storage(layout::rows, "next token");
     decode.add("nano_argmax", {output, partial, winner}, 0u, {256, 1, 1}, {32, 1, 1});
     decode.add("nano_argmax", {output, partial, winner}, 1u, {1, 1, 1}, {32, 1, 1});
     checkpoint.checkUnchanged();
   }
 
-  int gpuStep(int token, bool predict, const ObserveRow &observe) {
-    // Only the two input scalars change between submissions. The previous
-    // wait covers both the graph scratch and every position-dependent cache.
-    auto *args = static_cast<uint32_t *>(position.contents());
-    args[0] = token;
-    args[1] = stepIndex++;
+  void buildPrefill() {
     const auto work = decode.dispatches();
+    prefill.assign(work.begin(), work.end());
+    for (size_t i = 0; i < prefill.size(); ++i) {
+      auto &d = prefill[i];
+      auto &name = d.pipelineName;
+      if (name == "nano_gemv_bf16") name = "nano_gemm_bf16";
+      else if (name == "nano_gemv_mxfp8") name = "nano_gemm_mxfp8";
+      else if (name != "nano_conv" && name != "nano_gdp") {
+        // GEMM consumes the tile in one grid. Convolution and GDP advance
+        // their own state in order. All other kernels take one z slice per row.
+        rowDispatches.push_back(i);
+        d.threadgroups.z = layout::rows;
+      }
+    }
+    gpu.preparePipelines(prefill);
+  }
+
+  int gpuStep(std::span<const int> tokens, bool predict, const ObserveRow &observe) {
+    profile = {};
+    profile.start = profile.now();
+    const uint32_t rows = tokens.size();
+    auto *args = static_cast<uint32_t *>(position.contents());
+    args[0] = stepIndex;
+    args[1] = rows;
+    std::copy(tokens.begin(), tokens.end(), args + 2);
+    stepIndex += rows;
+    auto work = decode.dispatches();
+    if (rows > 1) {
+      if (prefill.front().threadgroups.z != rows)
+        for (auto i : rowDispatches) prefill[i].threadgroups.z = rows;
+      work = prefill;
+    }
+    if (!predict && !observe) work = work.first(body);
     const auto started = profile.now();
-    const auto timing = gpu.submitCommandAsync(predict || observe ? work : work.first(body)).wait();
+    const auto timing = gpu.submitCommandAsync(work).wait();
     profile.submit = profile.now() - started;
     profile.commands = 1;
-    profile.dispatches = predict || observe ? work.size() : body;
+    profile.dispatches = work.size();
     profile.gpu = timing.gpuSeconds * 1000;
-    if (observe) {
-      auto *rows = static_cast<const float *>(trace.contents());
-      for (size_t i = 0; i < pattern.size(); ++i) observe({rows + i * width * 3, width * 3});
-      Row normed(width);
-      std::transform(static_cast<const uint16_t *>(input.contents()),
-                     static_cast<const uint16_t *>(input.contents()) + width, normed.begin(), widenBfloat16);
-      observe(normed);
-    }
     int next = -1;
     if (predict || observe) {
-      const auto id = *static_cast<const uint32_t *>(winner.contents());
-      if (id >= vocab) throw std::runtime_error("non-finite output logits");
-      if (observe) observe({static_cast<const float *>(output.contents()), vocab});
-      next = int(id);
+      for (uint32_t r = observe ? 0 : rows - 1; r < rows; ++r) {
+        const auto id = static_cast<const uint32_t *>(winner.contents())[r];
+        if (id >= vocab) throw std::runtime_error("non-finite output logits");
+        next = int(id);
+        if (!observe) continue;
+        auto *data = static_cast<const float *>(trace.contents()) + r * layout::trace;
+        for (size_t i = 0; i < pattern.size(); ++i) observe({data + i * layout::streams, layout::streams});
+        Row normed(width);
+        auto *x = static_cast<const uint16_t *>(input.contents()) + r * layout::activation;
+        std::transform(x, x + width, normed.begin(), widenBfloat16);
+        observe(normed);
+        observe({static_cast<const float *>(output.contents()) + r * layout::projection, vocab});
+      }
     }
-    profile.report();
+    profile.report(rows);
     return next;
   }
 
@@ -748,7 +784,11 @@ public:
       : gpu(library.string()), checkpoint(directory),
         input(gpu.allocateBuffer(10 * 4096 * 2, metal::BufferStorage::Shared, "activation")),
         output(gpu.allocateBuffer(vocab * 4, metal::BufferStorage::Shared, "projection")) {
-    if (const auto *mode = std::getenv("SPLASH_NANO_RESIDENT"); mode && std::string_view(mode) == "1") preload();
+    if (const auto *mode = std::getenv("SPLASH_NANO_RESIDENT"); mode && std::string_view(mode) == "1") {
+      input = gpu.allocateBuffer(layout::rows * layout::activation * 2, metal::BufferStorage::Shared, "prompt input");
+      output = storage(layout::rows * layout::projection, "prompt projections");
+      preload();
+    }
   }
 
   ~Nano() {
@@ -759,13 +799,25 @@ public:
     if (banks.empty()) return false;
     buildGraph(observe);
     gpu.preparePipelines(decode.dispatches());
+    buildPrefill();
     return true;
   }
 
+  int promptSteps(std::span<const int> prompt, const ObserveRow &observe) {
+    const size_t batch = banks.empty() ? 1 : layout::rows;
+    int next = -1;
+    while (!prompt.empty()) {
+      const auto tokens = prompt.first(std::min(prompt.size(), batch));
+      prompt = prompt.subspan(tokens.size());
+      next = banks.empty() ? step(tokens.front(), prompt.empty(), observe) : gpuStep(tokens, prompt.empty(), observe);
+    }
+    return next;
+  }
+
   int step(int token, bool predict, const ObserveRow &observe) {
+    if (!banks.empty()) return gpuStep({&token, 1}, predict, observe);
     profile = {};
     profile.start = profile.now();
-    if (!banks.empty()) return gpuStep(token, predict, observe);
     std::array<uint16_t, width> embedding;
     tensor("tok_embeddings.weight", "BF16", {vocab, width})
         .read(token * sizeof(embedding), {reinterpret_cast<uint8_t *>(embedding.data()), sizeof(embedding)});
@@ -836,8 +888,7 @@ void generateTextSequence(const std::filesystem::path &directory, const std::fil
   Nano model(directory, library);
   const bool resident = model.prepareResident(bool(observe));
   const auto prepared = AwakeClock::now();
-  int next = -1;
-  for (size_t i = 0; i < prompt.size(); ++i) next = model.step(prompt[i], i + 1 == prompt.size(), observe);
+  int next = model.promptSteps(prompt, observe);
   const auto first = AwakeClock::now();
   if (resident && std::getenv("SPLASH_NANO_PROFILE"))
     std::fprintf(stderr, "resident setup=%.6f prefill=%.6f tokens=%zu\n",
