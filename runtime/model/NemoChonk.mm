@@ -602,8 +602,8 @@ class Nano {
     const auto &logits = weights(reader + ".read_logit", 3);
     std::array<float, 4> mix{};
     for (int j = 0; j < 3; ++j) mix[j] = bf(sigmoid(logits[j]));
-    decode.add("nano_read", {streams, scratch}, mix, {12, 1, 1});
-    gpuNorm(scratch, normName, width, 1, quant);
+    mix[3] = float(quant);
+    decode.add("nano_read_norm", {streams, constant(normName + ".weight", width), input}, mix, {1, 1, 1});
   }
 
   void gpuWrite(const std::string &writer, bool routed) {

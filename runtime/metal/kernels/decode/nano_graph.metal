@@ -74,11 +74,6 @@ kernel void nano_embed(device const bfloat *embedding, device const uint *positi
   streams[i] = float(embedding[position[0] * 3072 + i % 3072]);
 }
 
-kernel void nano_read(device const float *streams, device float *x, constant float4 &mix,
-                      uint i [[thread_position_in_grid]]) {
-  x[i] = bf(streams[i] * mix.x + streams[3072 + i] * mix.y + streams[6144 + i] * mix.z);
-}
-
 kernel void nano_write(device float *streams, device const float *x, device const float *extra,
                        constant float4 *params, uint i [[thread_position_in_grid]]) {
   const float4 p = params[i / 3072];
@@ -95,14 +90,8 @@ kernel void nano_sum(device const float *experts, device const float *factors, d
 
 // Preserve the left-to-right FP32 norm. Stage inputs cooperatively,
 // then broadcast the scalar before the final block rounding.
-kernel void nano_norm(device const float *x, device const float *w, device bfloat *out, constant uint2 &params,
-                      uint group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
-  threadgroup float staged[3072];
-  const uint n = params.x, offset = group * n;
-  for (uint i = lane; i < n; i += 256) {
-    const float v = x[offset + i];
-    staged[i] = v;
-  }
+inline void normalize(threadgroup float *staged, device const float *w, device bfloat *out,
+                      uint n, bool quant, uint lane) {
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (!lane) {
     float sum = 0;
@@ -110,13 +99,30 @@ kernel void nano_norm(device const float *x, device const float *w, device bfloa
     // multiply-adds. For BF16 inputs the product is exact either way.
 #pragma unroll 32
     for (uint i = 0; i < n; ++i) sum = fma(staged[i], staged[i], sum);
-    staged[0] = precise::divide(1.f, precise::sqrt(precise::divide(sum, float(n)) + 1e-5f));
+    staged[n] = precise::divide(1.f, precise::sqrt(precise::divide(sum, float(n)) + 1e-5f));
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   for (uint i = lane; i < n; i += 256) {
-    const float y = bf(x[offset + i] * staged[0] * w[offset + i]);
-    out[offset + i] = params.y ? mx(y) : bfloat(y);
+    const float y = bf(staged[i] * staged[n] * w[i]);
+    out[i] = quant ? mx(y) : bfloat(y);
   }
+}
+
+kernel void nano_norm(device const float *x, device const float *w, device bfloat *out, constant uint2 &params,
+                      uint group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_threadgroup]]) {
+  threadgroup float staged[769];
+  const uint n = params.x, offset = group * n;
+  for (uint i = lane; i < n; i += 256) staged[i] = x[offset + i];
+  normalize(staged, w + offset, out + offset, n, params.y, lane);
+}
+
+// Read all three streams straight into the ordered RMS reduction.
+kernel void nano_read_norm(device const float *streams, device const float *w, device bfloat *out,
+                           constant float4 &mix, uint lane [[thread_index_in_threadgroup]]) {
+  threadgroup float staged[3073];
+  for (uint i = lane; i < 3072; i += 256)
+    staged[i] = bf(streams[i] * mix.x + streams[3072 + i] * mix.y + streams[6144 + i] * mix.z);
+  normalize(staged, w, out, 3072, mix.w != 0, lane);
 }
 
 kernel void nano_conv(device float *x, device float4 *history, device const float4 *weights,
