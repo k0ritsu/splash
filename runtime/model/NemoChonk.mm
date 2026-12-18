@@ -402,13 +402,10 @@ class Nano {
     ops::addNanoActivation(graph, gpu.view(output, 0, count * 4), gpu.view(input, 0, count * 2), count, expert);
   }
 
-  Row ffn(const std::string &p, const Row &x, uint32_t hidden) {
-    metal::CommandGraph graph(3);
+  void ffn(metal::CommandGraph &graph, const std::string &p, const Row &x, uint32_t hidden) {
     project(graph, prepare(x, Mode::MXFP8), p + ".w1", hidden, Mode::MXFP8);
     activate(graph, hidden, false);
     project(graph, gpu.view(input, 0, hidden * 2), p + ".w2", width, Mode::MXFP8);
-    submit(graph, Mode::MXFP8, width);
-    return result(width);
   }
 
   Row moe(const std::string &p, const Row &x, const Row &shortcut) {
@@ -447,8 +444,13 @@ class Nano {
     }
     std::ranges::transform(sum, sum.begin(), bf);
     norm(sum, weights(p + "routed_expert_norm.weight", 768));
-    auto routed = linear(p + "routed_expert_up_proj", sum, width);
-    auto shared = ffn(p + "shared_experts", x, 4096);
+    // The shared FFN uses the first 4096 elements of each scratch buffer.
+    metal::CommandGraph combine(4);
+    ffn(combine, p + "shared_experts", x, 4096);
+    project(combine, prepare(std::move(sum), Mode::BF16, 4096), p + "routed_expert_up_proj", width, Mode::BF16, 4096);
+    submit(combine, Mode::BF16, width);
+    auto routed = result(width, 4096);
+    auto shared = result(width);
     for (int j = 0; j < width; ++j) routed[j] += shared[j];
     return routed;
   }
@@ -480,7 +482,13 @@ public:
       switch (kind) {
       case 'M': update = gdp(p + "attention.", x, states[i]); break;
       case '*': update = attention(p + "attention.", x, states[i]); break;
-      case '-': update = ffn(p + "ffn.ffn", x, 12288); break;
+      case '-': {
+        metal::CommandGraph graph(3);
+        ffn(graph, p + "ffn.ffn", x, 12288);
+        submit(graph, Mode::MXFP8, width);
+        update = result(width);
+        break;
+      }
       case 'E': update = moe(p, x, shortcut); break;
       }
       write(streams, update, branch + "_connection.writer");
