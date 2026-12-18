@@ -4,6 +4,7 @@
 #include "model/Bfloat16.hpp"
 #include "model/GgufPreparation.hpp"
 #include "model/SafetensorsCheckpoint.hpp"
+#include "model/WeightImages.hpp"
 #include "ops/NanoGemv.hpp"
 #include "ops/NanoActivation.hpp"
 
@@ -137,28 +138,54 @@ class Nano {
     return vectors.emplace(name, std::move(values)).first->second;
   }
 
-  ops::QuantizedSegment load(const std::string &name, uint32_t n, uint32_t k, bool expert, bool scaled) {
+  // Allocate on the submission thread. Workers only fill distinct buffers,
+  // and a failed batch never publishes a partially filled projection.
+  void loadExperts(const std::array<std::string, 10> &names) {
     const auto started = profile.now();
-    const auto format = expert ? GGUF_FMT_MXFP4 : GGUF_FMT_BF16;
+    struct Pending {
+      std::string name;
+      ops::QuantizedSegment matrix;
+    };
+    std::vector<Pending> pending;
+    auto schedule = [&](const std::string &name, uint32_t n, uint32_t k) {
+      if (matrices.contains(name)) return;
+      const auto bytes = n * ops::QuantizedSegment::rowBytes(GGUF_FMT_MXFP4, k);
+      auto buffer = gpu.allocateBuffer(bytes, metal::BufferStorage::Shared, name);
+      pending.push_back({name, ops::QuantizedSegment::rows(GGUF_FMT_MXFP4, n, k, std::move(buffer))});
+      profile.loaded += bytes;
+    };
+    for (const auto &name : names) {
+      schedule(name + ".w1", 4096, 768);
+      schedule(name + ".w2", 768, 4096);
+    }
+    parallelFor(pending.size(), [&](size_t i, unsigned) {
+      auto &[name, m] = pending[i];
+      const auto n = m.outputSize, k = m.inputSize;
+      const auto stride = ops::QuantizedSegment::rowBytes(m.formatId, k);
+      gguf::TensorRows rows{name, kQuantFormats[m.formatId].ggml_type, 0, n, stride};
+      rows.safetensors.codes = &tensor(name + ".weight", "U8", {n, k / 2});
+      rows.safetensors.scales = &tensor(name + ".weight_scale", "U8", {n, k / 32});
+      readRepackRows({m.formatId, n, k, 0, 0, 0, {rows}}, 0, n, static_cast<uint8_t *>(m.plane0.contents()));
+    });
+    for (auto &[name, matrix] : pending) matrices.emplace(std::move(name), std::move(matrix));
+    profile.load += profile.now() - started;
+  }
+
+  ops::QuantizedSegment load(const std::string &name, uint32_t n, uint32_t k, bool scaled) {
+    const auto started = profile.now();
+    const auto format = GGUF_FMT_BF16;
     const auto stride = ops::QuantizedSegment::rowBytes(format, k);
     auto buffer = gpu.allocateBuffer(n * stride, metal::BufferStorage::Shared, name);
     auto *bytes = static_cast<uint8_t *>(buffer.contents());
-    if (expert) {
-      gguf::TensorRows rows{name, kQuantFormats[format].ggml_type, 0, n, stride};
-      rows.safetensors.codes = &tensor(name + ".weight", "U8", {n, k / 2});
-      rows.safetensors.scales = &tensor(name + ".weight_scale", "U8", {n, k / 32});
-      readRepackRows({format, n, k, 0, 0, 0, {rows}}, 0, n, bytes);
-    } else {
-      tensor(name + ".weight", "BF16", {n, k}).read(0, {bytes, n * stride});
-      if (scaled) {
-        const auto &t = tensor(name + ".qscale_weight", "F32", {n, k / 32});
-        Row scales(t.bytes / sizeof(float));
-        t.read(0, {reinterpret_cast<uint8_t *>(scales.data()), t.bytes});
-        auto *w = reinterpret_cast<uint16_t *>(bytes);
-        for (float s : scales) {
-          if (!(s > 0) || !std::isfinite(s) || (std::bit_cast<uint32_t>(s) & 0x7fffff)) throw std::invalid_argument("invalid MXFP8 scale: " + name);
-          for (int j = 0; j < 32; ++j, ++w) *w = roundBfloat16(e4m3(widenBfloat16(*w), s));
-        }
+    tensor(name + ".weight", "BF16", {n, k}).read(0, {bytes, n * stride});
+    if (scaled) {
+      const auto &t = tensor(name + ".qscale_weight", "F32", {n, k / 32});
+      Row scales(t.bytes / sizeof(float));
+      t.read(0, {reinterpret_cast<uint8_t *>(scales.data()), t.bytes});
+      auto *w = reinterpret_cast<uint16_t *>(bytes);
+      for (float s : scales) {
+        if (!(s > 0) || !std::isfinite(s) || (std::bit_cast<uint32_t>(s) & 0x7fffff)) throw std::invalid_argument("invalid MXFP8 scale: " + name);
+        for (int j = 0; j < 32; ++j, ++w) *w = roundBfloat16(e4m3(widenBfloat16(*w), s));
       }
     }
     profile.load += profile.now() - started;
@@ -181,9 +208,10 @@ class Nano {
   }
 
   const ops::QuantizedSegment &matrix(const std::string &name, uint32_t n, uint32_t k, Mode mode) {
+    if (mode == Mode::Expert) return matrices.at(name);
     auto it = matrices.find(name);
     if (it == matrices.end())
-      it = matrices.emplace(name, load(name, n, k, mode == Mode::Expert, mode == Mode::MXFP8)).first;
+      it = matrices.emplace(name, load(name, n, k, mode == Mode::MXFP8)).first;
     return it->second;
   }
 
@@ -390,8 +418,9 @@ class Nano {
     std::array<std::string, 10> names;
     metal::CommandGraph graph(21);
     auto common = prepare(std::move(latent), Mode::Expert);
+    for (int i = 0; i < 10; ++i) names[i] = p + "experts." + std::to_string(ids[i]);
+    loadExperts(names);
     for (int i = 0; i < 10; ++i) {
-      names[i] = p + "experts." + std::to_string(ids[i]);
       project(graph, common, names[i] + ".w1", 4096, Mode::Expert, i * 4096);
     }
     activate(graph, 10 * 4096, true);
