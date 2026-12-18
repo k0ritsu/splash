@@ -39,7 +39,7 @@ kernel void nano_latent(device const float *x, device bfloat *y, device uint *id
   x += row * nano_layout::projection;
   y += row * nano_layout::activation;
   y[i] = mx(float(bfloat(x[i])));
-  if (grid.z == 1 || i >= nano_layout::routes) return;
+  if (grid.z == 1 || grid.z > nano_layout::rows || i >= nano_layout::routes) return;
 
   // Only the first occurrence of an expert launches useful MMA work.
   // Each nibble is a token's output slot, or 15 if it did not select it.

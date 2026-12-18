@@ -70,11 +70,13 @@ inline void project(device const Eight *x, device const uchar *w, device float2 
 #define NANO_GEMV(Name, BF16, FP8, Batch)                                                                  \
   kernel void Name(device const nano_gemv::Eight *x [[buffer(0)]], device const uchar *w [[buffer(1)]],    \
                    device float2 *out [[buffer(2)]], constant uint &k [[buffer(3)]],                       \
-                   uint tiles [[threadgroups_per_grid]], uint tile [[threadgroup_position_in_grid]],       \
+                   uint3 grid [[threadgroups_per_grid]], uint3 tile [[threadgroup_position_in_grid]],       \
                    uint sg [[simdgroup_index_in_threadgroup]],                                             \
                    uint lane [[thread_index_in_simdgroup]]) {                                              \
     threadgroup float2 parts[Batch ? 256 : 32];                                                            \
-    nano_gemv::project<BF16, FP8, Batch>(x, w, out, k, tile, tiles, sg, lane, parts);                      \
+    x += tile.y * nano_layout::activation;                                                                 \
+    out += tile.y * 4 * nano_layout::projection;                                                           \
+    nano_gemv::project<BF16, FP8, Batch>(x, w, out, k, tile.x, grid.x, sg, lane, parts);                      \
   }
 NANO_GEMV(nano_gemv_bf16, true, false, false)
 NANO_GEMV(nano_gemv_mxfp8, false, true, false)
