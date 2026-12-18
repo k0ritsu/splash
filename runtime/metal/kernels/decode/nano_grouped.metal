@@ -1,0 +1,167 @@
+#pragma clang fp reassociate(off)
+#include "metal/kernels/common/nano_grouped.h"
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+
+using nano_grouped::Group;
+using nano_grouped::experts;
+
+// One thread per expert. Counting and scattering in separate passes keeps
+// scratch fixed even when 4096 rows supply 80 assignments per thread.
+// p = {rows, routes per tile (8 or 16), W1 grid width, W2 grid width}.
+kernel void nano_regroup(device const uint *ids, device Group *groups, device uint *indirect,
+                         constant uint4 &p, uint tid [[thread_index_in_threadgroup]],
+                         uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup atomic_uint cursor[experts];
+  threadgroup uint ends[experts], subtotals[experts / 32];
+  const uint assignments = p.x * nano_layout::routes;
+  atomic_store_explicit(cursor + tid, 0, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint i = tid; i < assignments; i += experts)
+    atomic_fetch_add_explicit(cursor + ids[i], 1, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  // Scan padded lengths so every expert starts on a tile boundary.
+  const uint shift = p.y == 8 ? 3 : 4;
+  const uint mask = p.y - 1;
+  const uint count = atomic_load_explicit(cursor + tid, memory_order_relaxed);
+  const uint padded = (count + mask) & ~mask;
+  const uint local = simd_prefix_exclusive_sum(padded), sum = simd_sum(padded);
+  if (!lane) subtotals[sg] = sum;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (!sg) {
+    const uint n = lane < experts / 32 ? subtotals[lane] : 0;
+    const uint offset = simd_prefix_exclusive_sum(n), tiles = simd_sum(n) >> shift;
+    if (lane < experts / 32) subtotals[lane] = offset;
+    if (!lane) {
+      indirect[0] = p.z;
+      indirect[1] = tiles;
+      indirect[2] = 1;
+      indirect[3] = p.w;
+      indirect[4] = tiles;
+      indirect[5] = 1;
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const uint base = subtotals[sg] + local;
+  ends[tid] = base + count;
+  atomic_store_explicit(cursor + tid, base, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  // The first slot owns the header, even for an expert spanning many
+  // tiles. Ticket order is immaterial since both projections scatter back.
+  for (uint i = tid; i < assignments; i += experts) {
+    const uint expert = ids[i];
+    const uint index = atomic_fetch_add_explicit(cursor + expert, 1, memory_order_relaxed);
+    device Group &g = groups[index >> shift];
+    if (!(index & mask)) {
+      g.expert = expert;
+      g.count = min(p.y, ends[expert] - index);
+    }
+    g.routes[index & mask] = i;
+  }
+}
+
+constant constexpr uint bankBytes = 4096 * 768 / 32 * 17;
+
+// W1 reads one latent per token. W2 reads each slot's own activation.
+// Both write in router order so nano_sum retains its ten-term FMA order.
+inline uint inputOffset(uint route, uint k) {
+  const uint row = route / nano_layout::routes, slot = route % nano_layout::routes;
+  return row * nano_layout::activation + (k == 768 ? 0 : slot * 4096);
+}
+inline uint outputOffset(uint route, uint k) {
+  const uint row = route / nano_layout::routes, slot = route % nano_layout::routes;
+  return row * nano_layout::activation + slot * (k == 768 ? 4096 : 768);
+}
+
+// Preserve Splash's K order, including both FP32 chains and split boundaries.
+kernel void nano_ordered8(device const nano_gemv::Eight *x, device const uchar *bank, device float *out,
+                          device const Group *groups, constant uint &k, uint2 tile [[threadgroup_position_in_grid]],
+                          uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  const auto l = sgmatrix::lane_map(lane);
+  device const Group &g = groups[tile.y];
+  const bool live = l.fm < g.count;
+  const uint route = live ? g.routes[l.fm] : 0;
+  x += inputOffset(route, k) / 8;
+  auto dst = reinterpret_cast<device float2 *>(out + outputOffset(route, k));
+  auto w = bank + g.expert * bankBytes;
+  float2 total = 0;
+  if (k == 768) {
+    const uint row = (tile.x * 4 + sg) * 8 + l.fn;
+    for (uint first = 0; first < 12; first += 3) {
+      float2 one[2] = {0, 0}, two[2] = {0, 0};
+      nano_expert_steps<768, 1>(x, w, row, first, l, one);
+      nano_expert_steps<768, 2>(x, w, row, first + 1, l, two);
+      total += one[0] + one[1];
+      total += two[0] + two[1];
+    }
+    if (live) dst[row / 2] = total;
+  } else {
+    threadgroup float2 parts[256];
+    float2 acc[2] = {0, 0};
+    nano_expert_steps<4096, 8>(x, w, tile.x * 8 + l.fn, sg * 8, l, acc);
+    parts[sg * 32 + lane] = acc[0] + acc[1];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (!sg && live) {
+      for (uint i = 0; i < 8; ++i) total += parts[i * 32 + lane];
+      dst[tile.x * 4 + l.fn / 2] = total;
+    }
+  }
+}
+
+// Gather BF16 activations and unpack MXFP4 directly into cooperative tensors.
+// One SIMD group per 16 columns of W1, four splits per 16 columns of W2.
+kernel void nano_mpp16(device const bfloat *x, device const uchar *bank, device float *out,
+                       device const Group *groups, constant uint &k, uint2 tile [[threadgroup_position_in_grid]],
+                       uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  using namespace mpp::tensor_ops;
+  threadgroup float parts[4 * 256];
+  constexpr auto desc = matmul2d_descriptor(16, 16, 32, false, true, false,
+                                            matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<desc, execution_simdgroup> op;
+  auto a = op.get_left_input_cooperative_tensor<bfloat, bfloat, float>();
+  auto b = op.get_right_input_cooperative_tensor<bfloat, bfloat, float>();
+  auto c = op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
+  device const Group &g = groups[tile.y];
+  auto w = bank + g.expert * bankBytes;
+  const uint col = k == 768 ? (tile.x * 2 + sg) * 16 : tile.x * 16;
+  const uint start = k == 768 ? 0 : sg * 1024, length = k == 768 ? 768 : 1024;
+#pragma unroll
+  for (ushort i = 0; i < c.get_capacity(); ++i) c[i] = 0.f;
+#pragma unroll(2)
+  for (uint s = start; s < start + length; s += 32) {
+    // M5 packs four consecutive K values per lane in both cooperative inputs.
+#pragma unroll
+    for (ushort i = 0; i < a.get_capacity(); i += 4) {
+      auto ia = a.get_multidimensional_index(i);
+      const uint route = uint(ia[1]) < g.count ? g.routes[ia[1]] : 0;
+      const auto values = *reinterpret_cast<device const bfloat4 *>(x + inputOffset(route, k) + s + ia[0]);
+      auto ib = b.get_multidimensional_index(i);
+      const uint row = col + ib[1], j = s + ib[0];
+      auto codes = nano_gemv::Codes::load(w + row * (k / 2), w + 4096 * 768 / 2 + row * (k / 32), j / 8);
+      codes.packed >>= 4 * (j % 8);
+#pragma unroll
+      for (ushort t = 0; t < 4; ++t) {
+        a[i + t] = values[t];
+        b[i + t] = bfloat(codes[t]);
+      }
+    }
+    op.run(a, b, c);
+  }
+  if (k == 4096) {
+#pragma unroll
+    for (ushort i = 0; i < 8; ++i) parts[sg * 256 + i * 32 + lane] = c[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg) return;
+  }
+#pragma unroll
+  for (ushort i = 0; i < 8; ++i) {
+    auto ic = c.get_multidimensional_index(i);
+    if (uint(ic[1]) < g.count) {
+      float total = c[i];
+      if (k == 4096)
+        for (uint j = 1; j < 4; ++j) total += parts[j * 256 + i * 32 + lane];
+      out[outputOffset(g.routes[ic[1]], k) + col + ic[0]] = total;
+    }
+  }
+}
