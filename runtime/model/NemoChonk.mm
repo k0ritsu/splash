@@ -150,18 +150,40 @@ class Nano {
     tensor(name + ".weight_scale", "U8", {n, k / 32}).read(0, {bytes + codes, codes / 16});
   }
 
+  metal::MetalBuffer ids, factors, expertInput, expertOutput, expTable;
+  std::unordered_map<std::string, metal::MetalBuffer> constants;
+
+  metal::MetalBuffer constant(const std::string &name, uint32_t n, uint32_t taps = 1) {
+    if (auto it = constants.find(name); it != constants.end()) return it->second;
+    const auto &v = weights(name, n, taps);
+    auto buffer = gpu.allocateBuffer(v.size() * 4, metal::BufferStorage::Shared, name);
+    std::copy(v.begin(), v.end(), static_cast<float *>(buffer.contents()));
+    return constants.emplace(name, std::move(buffer)).first->second;
+  }
+
   void preload() {
+    expTable = gpu.allocateBuffer(40961 * 8, metal::BufferStorage::Shared, "exp high/low");
+    auto *table = static_cast<float *>(expTable.contents());
+    for (int i = -20480; i <= 20480; ++i) {
+      const double e = std::exp(i / 256.);
+      *table++ = float(e);
+      *table++ = float(e - float(e));
+    }
+    ids = gpu.allocateBuffer(40, metal::BufferStorage::Shared, "expert ids");
+    factors = gpu.allocateBuffer(40, metal::BufferStorage::Shared, "expert factors");
+    expertInput = gpu.allocateBuffer(40960 * 2, metal::BufferStorage::Shared, "expert inputs");
+    expertOutput = gpu.allocateBuffer(40960 * 4, metal::BufferStorage::Shared, "expert outputs");
     embeddings = load("tok_embeddings", vocab, width, false);
     for (size_t layer = 0; layer < pattern.size(); ++layer) {
       if (pattern[layer] != 'E') continue;
-      const auto prefix = "layers." + std::to_string(layer - 1) + ".experts.";
+      const auto prefix = "layers." + std::to_string(layer - 1) + ".experts";
       for (const auto *suffix : {".w1", ".w2"}) {
         const auto key = prefix + suffix;
         auto bank = gpu.allocateBuffer(512 * expertBytes, metal::BufferStorage::Shared, key);
         auto *base = static_cast<uint8_t *>(bank.contents());
         const bool first = suffix[2] == '1';
         readers.run(512, [&](size_t i) {
-          readExpert(prefix + std::to_string(i) + suffix, first ? 4096 : 768, first ? 768 : 4096,
+          readExpert(prefix + "." + std::to_string(i) + suffix, first ? 4096 : 768, first ? 768 : 4096,
                      base + i * expertBytes);
         });
         banks.emplace(key, std::move(bank));
@@ -319,9 +341,12 @@ class Nano {
       auto shortcut = prepare(std::move(route.shortcut), Mode::BF16, width);
       project(graph, shortcut, route.prefix + "gate", 512, Mode::BF16, offset);
       project(graph, shortcut, route.prefix + "routed_expert_down_proj", 768, Mode::BF16, offset + 512);
+      if (!banks.empty()) routeGpu(graph, route.prefix, offset);
       submit(graph, mode, offset + 1280);
-      selectExperts(route, result(512, offset, false));
-      route.latent = result(768, offset + 512);
+      if (banks.empty()) {
+        selectExperts(route, result(512, offset, false));
+        route.latent = result(768, offset + 512);
+      }
     } else {
       submit(graph, mode, offset);
     }
@@ -486,35 +511,43 @@ class Nano {
       route.names[i] = p + "experts." + std::to_string(ids[i]);
       route.factors[i] = scores[ids[i]] / total * 3.16f;
     }
-    if (banks.empty()) {
-      startExperts(route.names);
-    } else {
-      for (int i = 0; i < 10; ++i)
-        for (const auto *suffix : {".w1", ".w2"})
-          matrices.try_emplace(route.names[i] + suffix,
-                               gpu.view(banks.at(p + "experts." + suffix), ids[i] * expertBytes, expertBytes));
-    }
+    startExperts(route.names);
+  }
+
+  void routeGpu(metal::CommandGraph &graph, const std::string &p, uint32_t offset) {
+    graph.add("nano_route", {gpu.view(output, offset * 4, 512 * 4), constant(p + "router_biases", 512), ids, factors, expTable},
+              {1, 1, 1}, {32, 1, 1});
+    graph.add("nano_latent", {gpu.view(output, (offset + 512) * 4, 768 * 4), expertInput}, {3, 1, 1});
+    graph.add("nano_bank", {expertInput, banks.at(p + "experts.w1"), expertOutput, ids}, 768u,
+              {512, 10, 1}, {256, 1, 1});
+    ops::addNanoActivation(graph, expertOutput, expertInput, 40960, true);
+    graph.add("nano_bank", {expertInput, banks.at(p + "experts.w2"), expertOutput, ids}, 4096u,
+              {96, 10, 1}, {256, 1, 1});
   }
 
   Row moe(const std::string &p, const Row &x, Route &route) {
     // The activation reuses the latent buffer after all ten readers finish.
     // Keep reduction on the host in the original routing order.
-    const auto &names = route.names;
-    metal::CommandGraph graph(21);
-    auto common = prepare(std::move(route.latent), Mode::Expert);
-    finishExperts();
-    for (int i = 0; i < 10; ++i) {
-      project(graph, common, names[i] + ".w1", 4096, Mode::Expert, i * 4096);
+    if (banks.empty()) {
+      const auto &names = route.names;
+      metal::CommandGraph graph(21);
+      auto common = prepare(std::move(route.latent), Mode::Expert);
+      finishExperts();
+      for (int i = 0; i < 10; ++i) {
+        project(graph, common, names[i] + ".w1", 4096, Mode::Expert, i * 4096);
+      }
+      activate(graph, 10 * 4096, true);
+      for (int i = 0; i < 10; ++i)
+        project(graph, gpu.view(input, i * 4096 * 2, 4096 * 2), names[i] + ".w2", 768, Mode::Expert, i * 768);
+      submit(graph, Mode::Expert, 768);
+    } else {
+      std::copy_n(static_cast<const float *>(factors.contents()), 10, route.factors.begin());
     }
-    activate(graph, 10 * 4096, true);
-    for (int i = 0; i < 10; ++i)
-      project(graph, gpu.view(input, i * 4096 * 2, 4096 * 2), names[i] + ".w2", 768, Mode::Expert, i * 768);
-    submit(graph, Mode::Expert, 768);
     Row sum(768);
     for (int i = 0; i < 10; ++i) {
-      auto y = result(768, i * 768);
+      const auto *y = static_cast<const float *>((banks.empty() ? output : expertOutput).contents()) + i * 768;
       const float factor = route.factors[i];
-      for (int j = 0; j < 768; ++j) sum[j] += factor * y[j];
+      for (int j = 0; j < 768; ++j) sum[j] += factor * bf(y[j]);
     }
     std::ranges::transform(sum, sum.begin(), bf);
     norm(sum, weights(p + "routed_expert_norm.weight", 768));

@@ -74,3 +74,15 @@ inline void project(device const Eight *x, device const uchar *w, device float2 
 NANO_GEMV(nano_gemv_bf16, true)
 NANO_GEMV(nano_gemv_mxfp4, false)
 #undef NANO_GEMV
+
+// A bank contains 512 consecutive [codes, scales] pairs. Selection stays
+// on device. The second projection consumes one activation per selected row.
+kernel void nano_bank(device const nano_gemv::Eight *x, device const uchar *bank, device float2 *out,
+                      device const uint *ids, constant uint &k, uint2 grid [[threadgroups_per_grid]],
+                      uint2 tile [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                      uint lane [[thread_index_in_simdgroup]]) {
+  threadgroup float2 parts[32];
+  const uint bytes = grid.x * 8 * k / 32 * 17;
+  nano_gemv::project<false>(x + (k == 4096 ? tile.y * 512 : 0), bank + ids[tile.y] * bytes,
+                            out + tile.y * grid.x * 4, k, tile.x, grid.x, sg, lane, parts);
+}
