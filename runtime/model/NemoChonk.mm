@@ -604,6 +604,11 @@ class Nano {
   using Buffer = metal::MetalBuffer;
   using Graph = metal::CommandGraph;
   Graph decode{1200};
+  Graph advance;
+  // About 1 ms of work to cover host readback and submission. Only the
+  // next iteration's private state is touched while the CPU reads winner.
+  static constexpr size_t ahead = 64;
+  std::vector<metal::ComputeDispatch> advancingHead;
   // Copies share bindings and parameter storage with the immutable decode graph.
   std::vector<metal::ComputeDispatch> prefill;
   Graph extra;
@@ -802,6 +807,13 @@ class Nano {
     winner = storage(capacity, "next token");
     decode.add("nano_argmax", {output, partial, winner}, 0u, {256, 1, 1}, {32, 1, 1});
     decode.add("nano_argmax", {output, partial, winner}, 1u, {1, 1, 1}, {32, 1, 1});
+    if (fast && !observe && !std::getenv("SPLASH_NANO_VERIFY_DSA")) {
+      advance.add("nano_advance", {winner, position}, {1, 1, 1}, {1, 1, 1});
+      const auto head = decode.dispatches().subspan(body);
+      advancingHead.assign(head.begin(), head.end());
+      advancingHead.push_back(advance.dispatches().front());
+      gpu.preparePipelines(advancingHead);
+    }
     checkpoint.checkUnchanged();
   }
 
@@ -993,14 +1005,17 @@ class Nano {
     }
   }
 
-  int gpuStep(std::span<const int> tokens, bool predict, const ObserveRow &observe) {
+  int gpuStep(std::span<const int> tokens, bool predict, const ObserveRow &observe, bool more = false) {
     profile = {};
     profile.start = profile.now();
     const uint32_t rows = tokens.size();
     auto *args = static_cast<uint32_t *>(position.contents());
-    args[0] = stepIndex;
-    args[1] = rows;
-    std::copy(tokens.begin(), tokens.end(), args + 2);
+    const bool continuing = gpu.tailFollows() != 0;
+    if (!continuing) {
+      args[0] = stepIndex;
+      args[1] = rows;
+      std::copy(tokens.begin(), tokens.end(), args + 2);
+    }
     stepIndex += rows;
     auto work = decode.dispatches();
     if (rows > 1) {
@@ -1032,12 +1047,24 @@ class Nano {
         totals[d.pipelineName + "/" + std::to_string(d.threadgroups.x)] += seconds;
       }
       for (auto &[key, seconds] : totals) std::fprintf(stderr, "%s %.3f ms\n", key.c_str(), seconds * 1000);
+    } else if (continuing || (more && !advancingHead.empty())) {
+      // The head commits before the next prefix. If Metal omits that
+      // optional tail, tailFollows() is false and the CPU supplies the
+      // normal position and token on the next call.
+      const size_t skip = continuing ? ahead : 0;
+      const auto head = [&] {
+        return more ? metal::Command{advancingHead, {}} : metal::Command{work.subspan(body), {}};
+      };
+      std::function<metal::Command()> tail;
+      if (more) tail = [&] { return metal::Command{work.first(ahead), {}}; };
+      timing = gpu.submitCommandPartsAsync({work.subspan(skip, body - skip), {}}, head, {}, tail, continuing).wait();
+      profile.dispatches += more;
     } else {
       timing = gpu.submitCommandAsync(work).wait();
     }
     profile.submit = profile.now() - started;
     profile.commands += split ? work.size() : 1;
-    profile.dispatches = work.size();
+    profile.dispatches += work.size();
     profile.gpu = timing.gpuSeconds * 1000;
     int next = -1;
     if (predict || observe) {
@@ -1106,6 +1133,8 @@ public:
     return true;
   }
 
+  void finishGeneration() { gpu.settleTail(); }
+
   int promptSteps(std::span<const int> prompt, const ObserveRow &observe) {
     const size_t batch = window;
     int next = -1;
@@ -1117,8 +1146,8 @@ public:
     return next;
   }
 
-  int step(int token, bool predict, const ObserveRow &observe) {
-    if (!banks.empty()) return gpuStep({&token, 1}, predict, observe);
+  int step(int token, bool predict, const ObserveRow &observe, bool more = false) {
+    if (!banks.empty()) return gpuStep({&token, 1}, predict, observe, more);
     profile = {};
     profile.start = profile.now();
     std::array<uint16_t, width> embedding;
@@ -1200,10 +1229,11 @@ void generateTextSequence(const std::filesystem::path &directory, const std::fil
   emit(next);
   int count = 1;
   while (count < limit && next != eos) {
-    next = model.step(next, true, {});
+    next = model.step(next, true, {}, count + 1 < limit);
     emit(next);
     ++count;
   }
+  model.finishGeneration();
   const double decode = millisecondsSince(first) / 1000;
   std::fprintf(stderr, "prompt %zu tokens, first token %.3f s incl. load, decode %d tokens in %.3f s, Metal %.2f GiB\n",
                prompt.size(), std::chrono::duration<double>(first - start).count(), count - 1, decode, model.allocatedGiB());

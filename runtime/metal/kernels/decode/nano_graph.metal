@@ -493,3 +493,10 @@ kernel void nano_argmax(device const float *logits, device uint2 *partial, devic
     else partial[group] = uint2(as_type<uint>(top), winner);
   }
 }
+
+// Advance the next single-row decode without reading the token back on the
+// CPU. The completed step still reports an invalid winner to the caller.
+kernel void nano_advance(device const uint *winner, device uint *position) {
+  position[0]++;
+  position[2] = min(winner[0], 262143u);
+}
