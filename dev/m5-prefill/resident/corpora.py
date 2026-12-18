@@ -1,0 +1,58 @@
+"""Compare complete prefill distributions against Ordered8, optionally with a prior binary."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import tempfile
+from code import CORPUS, MODEL, ROOT, code_ids, compare, encode, log, run
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=ROOT / "build/splash")
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--model", type=Path, default=MODEL)
+    parser.add_argument(
+        "--rows", type=int, default=1024, choices=range(32, 2048), metavar="N"
+    )
+    args = parser.parse_args()
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        open("/tmp/splash-m5-gpu.lock", "a") as lock,
+    ):
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ref, test = Path(tmp) / "ordered", Path(tmp) / "candidate"
+        for name in ("code_python", "novel_en", "novel_ja", "novel_ko"):
+            if name == "code_python":
+                ids = code_ids(args.model)
+            else:
+                ids = encode(
+                    args.model, CORPUS.with_name(name + ".txt").read_text()[:32000]
+                )
+            ids = ids[: args.rows]
+            if len(ids) != args.rows:
+                raise ValueError(f"{name} too short")
+            log(
+                corpus=name,
+                ids_sha256=hashlib.sha256(json.dumps(ids).encode()).hexdigest(),
+            )
+            with ref.open("wb") as stream:
+                run(args, ids, "ordered", stream)
+            if args.baseline:
+                previous = argparse.Namespace(model=args.model, binary=args.baseline)
+                if name == "code_python":
+                    with test.open("wb") as stream:
+                        run(previous, ids, "ordered", stream)
+                    compare(ref, test, ids, name + "/ordered", exact=True)
+                with test.open("wb") as stream:
+                    run(previous, ids, "fast", stream)
+                compare(ref, test, ids, name + "/baseline")
+            with test.open("wb") as stream:
+                run(args, ids, "fast", stream)
+            compare(ref, test, ids, name + "/fast")
+
+
+if __name__ == "__main__":
+    main()

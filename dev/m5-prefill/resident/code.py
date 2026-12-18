@@ -30,9 +30,8 @@ MODES = {
 }
 
 
-def code_ids(model):
-    text = "BENCH-2eccef7394ae41ba82775ccdf87394b3 " + CORPUS.read_text()[:32000]
-    ids = json.loads(
+def encode(model, text):
+    return json.loads(
         subprocess.check_output(
             [
                 "uv",
@@ -46,7 +45,12 @@ def code_ids(model):
             input=text,
             text=True,
         )
-    )[:4096]
+    )
+
+
+def code_ids(model):
+    text = "BENCH-2eccef7394ae41ba82775ccdf87394b3 " + CORPUS.read_text()[:32000]
+    ids = encode(model, text)[:4096]
     with (HERE.parent / "omlx/code.jsonl").open() as log:
         expected = json.loads(next(log))
     if (
@@ -97,6 +101,7 @@ def compare(reference, candidate, ids, mode, exact=False):
     agree = 0
     peak = squared = 0.0
     losses = np.zeros(2)
+    kl, tv, cosine = [], [], []
     for i, (left, right) in enumerate(zip(a, b, strict=True)):
         if not np.isfinite(left).all() or not np.isfinite(right).all():
             raise ValueError(f"nonfinite trace at row {i}")
@@ -110,14 +115,17 @@ def compare(reference, candidate, ids, mode, exact=False):
         diff = x.astype(float) - y
         peak = max(peak, float(np.abs(diff).max()))
         squared += (diff * diff).sum()
+        logits = np.array([x, y], dtype=float)
+        cosine.append(
+            np.sum(logits[0] * logits[1]) / np.linalg.norm(logits, axis=1).prod()
+        )
+        lp = logits - logits.max(axis=1, keepdims=True)
+        lp -= np.log(np.exp(lp).sum(axis=1, keepdims=True))
+        p, q = np.exp(lp)
+        kl.append(np.sum(p * (lp[0] - lp[1])))
+        tv.append(np.abs(p - q).sum() / 2)
         if i + 1 < len(ids):
-            for j, z in enumerate((x, y)):
-                top = float(z.max())
-                losses[j] += (
-                    top
-                    + math.log(np.exp(z.astype(float) - top).sum())
-                    - float(z[ids[i + 1]])
-                )
+            losses -= lp[:, ids[i + 1]]
     nll = losses / (len(ids) - 1)
     log(
         mode=mode,
@@ -127,7 +135,13 @@ def compare(reference, candidate, ids, mode, exact=False):
         final_id=int(y.argmax()),
         max_abs=peak,
         rmse=math.sqrt(squared / (len(ids) * VOCAB)),
+        min_logit_cosine=min(cosine),
+        mean_kl=np.mean(kl),
+        mean_tv=np.mean(tv),
+        p95_tv=np.percentile(tv, 95),
+        max_tv=max(tv),
         reference_nll=nll[0],
+        reference_perplexity=math.exp(nll[0]),
         nll=nll[1],
         perplexity=math.exp(nll[1]),
     )
@@ -174,6 +188,7 @@ def main():
         "--oracle", type=Path, help="PyTorch NPZ for a prefix of the same Code IDs"
     )
     parser.add_argument("--boundary", action="store_true")
+    parser.add_argument("--fast-windows", action="store_true")
     args = parser.parse_args()
     if args.oracle and not args.quality:
         parser.error("--oracle requires --quality")
@@ -195,6 +210,17 @@ def main():
                     tps=len(ids) / seconds,
                     token=tokens[0],
                 )
+        if args.fast_windows:
+            # Exercise the eight-way convolution partition and carried GDP
+            # state on uneven partitions, including a sub-32-row last chunk.
+            ref, test = Path(tmp) / "ordered", Path(tmp) / "fast"
+            prefix = ids[:137]
+            with ref.open("wb") as stream:
+                run(args, prefix, "ordered", stream)
+            for window in (32, 33, 65, 137):
+                with test.open("wb") as stream:
+                    run(args, prefix, "fast", stream, window)
+                compare(ref, test, prefix, f"fast-window-{window}")
         if args.boundary:
             longest = full[:2047]
             expected = run(args, longest, "local")[1]
