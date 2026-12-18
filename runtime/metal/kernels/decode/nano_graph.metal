@@ -100,6 +100,7 @@ kernel void nano_norm(device const float *x, device const float *w, device bfloa
     float sum = 0;
     // GDP gates still carry FP32 values. Their host dot contracts
     // multiply-adds. For BF16 inputs the product is exact either way.
+#pragma unroll 32
     for (uint i = 0; i < n; ++i) sum = fma(staged[i], staged[i], sum);
     staged[0] = precise::divide(1.f, precise::sqrt(precise::divide(sum, float(n)) + 1e-5f));
   }
