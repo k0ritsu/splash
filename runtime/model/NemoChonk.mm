@@ -558,7 +558,7 @@ class Nano {
   using Buffer = metal::MetalBuffer;
   using Graph = metal::CommandGraph;
   Graph decode{1200};
-  Buffer position, streams, scratch, trace;
+  Buffer position, streams, scratch, trace, winner;
   uint32_t stepIndex = 0;
   size_t body = 0;
 
@@ -679,6 +679,10 @@ class Nano {
     body = decode.dispatches().size();
     gpuRead("wide_residual_readout", "norm", false);
     project(decode, x, "output", vocab, Mode::Float);
+    auto partial = storage(512, "logit shard winners");
+    winner = storage(1, "next token");
+    decode.add("nano_argmax", {output, partial, winner}, 0u, {256, 1, 1}, {32, 1, 1});
+    decode.add("nano_argmax", {output, partial, winner}, 1u, {1, 1, 1}, {32, 1, 1});
     checkpoint.checkUnchanged();
   }
 
@@ -704,11 +708,10 @@ class Nano {
     }
     int next = -1;
     if (predict || observe) {
-      View logits(static_cast<const float *>(output.contents()), vocab);
-      if (!std::ranges::all_of(logits, [](float v) { return std::isfinite(v); }))
-        throw std::runtime_error("non-finite output logits");
-      if (observe) observe(logits);
-      next = std::ranges::max_element(logits) - logits.begin();
+      const auto id = *static_cast<const uint32_t *>(winner.contents());
+      if (id >= vocab) throw std::runtime_error("non-finite output logits");
+      if (observe) observe({static_cast<const float *>(output.contents()), vocab});
+      next = int(id);
     }
     profile.report();
     return next;

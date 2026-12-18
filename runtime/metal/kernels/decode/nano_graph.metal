@@ -205,3 +205,28 @@ kernel void nano_attention(device const float *scores, device const float *cache
 kernel void nano_snapshot(device const float *streams, device float *trace, uint i [[thread_position_in_grid]]) {
   trace[i] = streams[i];
 }
+
+// Reduce 256 shards and then their winners. A non-finite logit wins
+// with an invalid index, preserving the host error even for -inf or NaN.
+kernel void nano_argmax(device const float *logits, device uint2 *partial, device uint *result,
+                        constant uint &finalPass, uint group [[threadgroup_position_in_grid]],
+                        uint lane [[thread_index_in_simdgroup]]) {
+  float best = -INFINITY;
+  uint id = 0xffffffffu;
+  for (uint j = lane; j < (finalPass ? 256u : 1024u); j += 32) {
+    const uint index = group * 1024 + j;
+    const uint2 pair = finalPass ? partial[j] : uint2(as_type<uint>(logits[index]), index);
+    const bool invalid = (pair.x & 0x7f800000u) == 0x7f800000u;
+    const float val = invalid ? INFINITY : as_type<float>(pair.x);
+    if (val > best) {
+      best = val;
+      id = invalid ? 0xffffffffu : pair.y;
+    }
+  }
+  const float top = simd_max(best);
+  const uint winner = simd_min(best == top ? id : 0xffffffffu);
+  if (!lane) {
+    if (finalPass) result[0] = winner;
+    else partial[group] = uint2(as_type<uint>(top), winner);
+  }
+}
