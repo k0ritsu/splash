@@ -60,7 +60,10 @@ float sigmoid(float x) { return 1.f / (1.f + std::exp(-x)); }
 // Scales are powers of two, so the round trip is exact in BF16.
 float e4m3(float x, float scale) {
   const float a = std::min(std::abs(x) / scale, 448.f);
-  const float step = std::ldexp(1.f, std::ilogb(std::max(a, 0x1p-6f)) - 3);
+  // Extract the unbiased spacing directly. The clamped exponent lies in
+  // [-6, 8], so shifting it down by three always yields a normal FP32.
+  const auto exponent = std::bit_cast<uint32_t>(std::max(a, 0x1p-6f)) & 0x7f800000u;
+  const float step = std::bit_cast<float>(exponent - (3u << 23));
   return std::copysign(std::nearbyint(a / step) * step * scale, x);
 }
 
