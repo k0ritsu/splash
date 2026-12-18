@@ -152,6 +152,18 @@ inline void storeExpert(thread C &c, device float *out, device const Group &g, u
   }
 }
 
+// Each aligned byte contains two E2M1 codes sharing a scale. Decode
+// both with one constant load, keeping the original FP32 scaling.
+struct ExpertPairs {
+  half2 values[256];
+};
+constexpr ExpertPairs makeExpertPairs() {
+  ExpertPairs result{};
+  for (uint i = 0; i < 256; ++i) result.values[i] = half2(kFP4Values[i & 15], kFP4Values[i >> 4]);
+  return result;
+}
+constant constexpr ExpertPairs expertPairs = makeExpertPairs();
+
 // Share one expanded MXFP4 fragment between two independent 16-row
 // products. Singletons retain the same 16x32 shape and K traversal.
 template <ushort Tiles>
@@ -180,8 +192,10 @@ inline void expertTiles(device const bfloat *x, device const uchar *w, device fl
       auto codes = nano_gemv::Codes::load(w + row * (k / 2), w + 4096 * 768 / 2 + row * (k / 32), j / 8);
       codes.packed >>= 4 * (j % 8);
 #pragma unroll
-      for (ushort t = 0; t < 4; ++t) {
-        b[i + t] = bfloat(codes[t]);
+      for (ushort t = 0; t < 4; t += 2) {
+        const float2 pair = float2(expertPairs.values[(codes.packed >> (4 * t)) & 255]) * codes.scale;
+        b[i + t] = bfloat(pair.x);
+        b[i + t + 1] = bfloat(pair.y);
       }
     }
     loadExpert(a, x, groups[0], k, s);
