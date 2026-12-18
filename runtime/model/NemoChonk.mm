@@ -8,6 +8,7 @@
 #include "model/WeightImages.hpp"
 #include "ops/NanoActivation.hpp"
 #include "ops/NanoGemv.hpp"
+#include "ops/NanoResident.hpp"
 
 #import <Foundation/Foundation.h>
 
@@ -344,7 +345,7 @@ class Nano {
     // The router and vocabulary consume FP32. Every other projection
     // feeds a BF16 conversion, including the input to block activation.
     if (adaptive && mode != Mode::Float && !name.ends_with(".gate")) {
-      decode.add("nano_adaptive_dense", {input, w, projectionRows(offset, n)}, k, {n / 4, 1, 1}, {128, 1, 1});
+      ops::addNanoAdaptiveDense(decode, input, w, projectionRows(offset, n), n, k);
       return;
     }
     decode.add(mode == Mode::MXFP8 ? "nano_gemv_mxfp8" : "nano_gemv_bf16",
@@ -563,17 +564,6 @@ class Nano {
     startExperts(route.names);
   }
 
-  void routeGpu(metal::CommandGraph &graph, const std::string &p) {
-    graph.add("nano_route", {output, constant(p + "router_biases", 512), ids, factors, expTable},
-              {1, 1, 1}, {32, 1, 1});
-    graph.add("nano_latent", {projectionRows(512, 768), expertInput, ids}, {3, 1, 1});
-    graph.add(adaptive ? "nano_adaptive_bank" : "nano_bank", {expertInput, banks.at(p + "experts.w1"), expertOutput, ids}, 768u,
-              {adaptive ? 1024u : 128u, 10, 1}, {128, 1, 1});
-    ops::addNanoActivation(graph, expertOutput, expertInput, 40960, true);
-    graph.add(adaptive ? "nano_adaptive_bank" : "nano_bank", {expertInput, banks.at(p + "experts.w2"), expertOutput, ids}, 4096u,
-              {adaptive ? 192u : 96u, 10, 1}, {adaptive ? 128u : 256u, 1, 1});
-  }
-
   Row moe(const std::string &p, const Row &x, Route &route) {
     // The activation reuses the latent buffer after all ten readers finish.
     // Keep reduction on the host in the original routing order.
@@ -720,7 +710,9 @@ class Nano {
         gpuRead(p + "shortcut_moe_reader", p + "shortcut_moe_pre_norm", false);
         gpuProject(width, p + "gate", 512, Mode::BF16);
         gpuProject(width, p + "routed_expert_down_proj", 768, Mode::BF16, 512);
-        routeGpu(decode, p);
+        ops::addNanoRoutedExperts(decode, output, constant(p + "router_biases", 512), ids, factors, expTable,
+                                  projectionRows(512, 768), expertInput, expertOutput, banks.at(p + "experts.w1"),
+                                  banks.at(p + "experts.w2"), adaptive);
       }
       gpuRead(branch + "_connection.reader", branch + "_norm", kind != 'M');
       if (kind == 'M') {
@@ -734,7 +726,7 @@ class Nano {
         activate(decode, hidden, false);
         gpuProject(hidden, f + ".w2", width, Mode::MXFP8);
         if (kind == 'E') {
-          decode.add(adaptive ? "nano_adaptive_sum" : "nano_sum", {expertOutput, factors, scratch}, {3, 1, 1});
+          ops::addNanoRoutedSum(decode, expertOutput, factors, scratch, adaptive);
           gpuNorm(scratch, p + "routed_expert_norm", 768, 1, false);
           gpuProject(768, p + "routed_expert_up_proj", width, Mode::BF16, 4096);
         }
