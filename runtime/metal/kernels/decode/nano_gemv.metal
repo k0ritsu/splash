@@ -1,5 +1,5 @@
 #pragma clang fp reassociate(off)
-#include "metal/abi/QuantTables.h"
+#include "metal/kernels/common/quant_formats.h"
 #include "metal/kernels/common/sgmatrix.h"
 
 namespace nano_gemv {
@@ -27,18 +27,31 @@ struct Codes {
 // As in gguf_float::project, each of eight simdgroups takes a contiguous
 // split of the 64-input steps. Replicate x across the MMA rows so every
 // lane loads unconditionally. Only row zero contributes to the result.
-template <bool BF16>
+template <bool BF16, bool FP8 = false>
 inline void project(device const Eight *x, device const uchar *w, device float2 *out, uint k, uint tile, uint tiles,
                     uint sg, uint lane, threadgroup float2 *parts) {
   const auto l = sgmatrix::lane_map(lane);
   const uint steps = k / 64, first = sg * steps / 8, last = (sg + 1) * steps / 8;
-  const ulong stride = BF16 ? ulong(k) * 2 : ulong(k / 2);
+  const ulong stride = FP8 ? ulong(k) : BF16 ? ulong(k) * 2 : ulong(k / 2);
   device const uchar *w0 = w + (tile * 8 + l.fn) * stride, *w1 = w0 + stride;
   float2 acc[2] = {float2(0), float2(0)};
   for (uint s = first; s < last; ++s) {
     const Eight a = x[s * 8 + l.fn], b = x[s * 8 + l.fn + 1];
     const uint run = s * 8 + l.fm;
-    if constexpr (BF16) {
+    if constexpr (FP8) {
+      device const uchar *scales = w + tiles * 8 * stride + (tile * 8 + l.fn) * (k / 32);
+      const uint2 u = reinterpret_cast<device const uint2 *>(w0)[run];
+      const uint2 v = reinterpret_cast<device const uint2 *>(w1)[run];
+      const float2 scale = float2(quant_mxfp8_scale(scales[run / 4]), quant_mxfp8_scale(scales[k / 32 + run / 4]));
+#pragma unroll
+      for (uint t = 0; t < 2; ++t) {
+        const half4 left = quant_e4m3_word(u[t]), right = quant_e4m3_word(v[t]);
+#pragma unroll
+        for (uint j = 0; j < 4; ++j)
+          sgmatrix::mma_acc<bfloat>(acc[j % 2], bfloat2(a[t * 4 + j], b[t * 4 + j]),
+                                    bfloat2(float2(left[j], right[j]) * scale));
+      }
+    } else if constexpr (BF16) {
       const Eight u = reinterpret_cast<device const Eight *>(w0)[run];
       const Eight v = reinterpret_cast<device const Eight *>(w1)[run];
 #pragma unroll
@@ -63,16 +76,17 @@ inline void project(device const Eight *x, device const uchar *w, device float2 
 }
 } // namespace nano_gemv
 
-#define NANO_GEMV(Name, BF16)                                                                                 \
+#define NANO_GEMV(Name, BF16, FP8)                                                                                 \
   kernel void Name(device const nano_gemv::Eight *x [[buffer(0)]], device const uchar *w [[buffer(1)]],        \
                    device float2 *out [[buffer(2)]], constant uint &k [[buffer(3)]],                            \
                    uint tiles [[threadgroups_per_grid]], uint tile [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],     \
                    uint lane [[thread_index_in_simdgroup]]) {                                                 \
     threadgroup float2 parts[32];                                                                             \
-    nano_gemv::project<BF16>(x, w, out, k, tile, tiles, sg, lane, parts);                                             \
+    nano_gemv::project<BF16, FP8>(x, w, out, k, tile, tiles, sg, lane, parts);                                             \
   }
-NANO_GEMV(nano_gemv_bf16, true)
-NANO_GEMV(nano_gemv_mxfp4, false)
+NANO_GEMV(nano_gemv_bf16, true, false)
+NANO_GEMV(nano_gemv_mxfp8, false, true)
+NANO_GEMV(nano_gemv_mxfp4, false, false)
 #undef NANO_GEMV
 
 // A bank contains 512 consecutive [codes, scales] pairs. Selection stays

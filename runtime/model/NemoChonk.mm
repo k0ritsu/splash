@@ -245,6 +245,12 @@ class Nano {
       Row scales(t.bytes / sizeof(float));
       t.read(0, {reinterpret_cast<uint8_t *>(scales.data()), t.bytes});
       auto *w = reinterpret_cast<uint16_t *>(bytes);
+      metal::MetalBuffer packed;
+      uint8_t *codes = nullptr;
+      if (!banks.empty()) {
+        packed = gpu.allocateBuffer(scales.size() * 33, metal::BufferStorage::Shared, name);
+        codes = static_cast<uint8_t *>(packed.contents());
+      }
       constexpr size_t batch = 4096;
       parallelFor((scales.size() + batch - 1) / batch, [&](size_t i, unsigned) {
         const auto end = std::min(scales.size(), (i + 1) * batch);
@@ -252,10 +258,24 @@ class Nano {
           const float s = scales[block];
           if (!(s > 0) || !std::isfinite(s) || (std::bit_cast<uint32_t>(s) & 0x7fffff))
             throw std::invalid_argument("invalid MXFP8 scale: " + name);
-          for (auto &value : std::span(w + block * 32, 32))
-            value = roundBfloat16(e4m3(widenBfloat16(value), s));
+          if (codes) {
+            const auto exponent = std::bit_cast<uint32_t>(s) >> 23;
+            if (exponent < 10 || exponent >= 247) throw std::invalid_argument("unsupported MXFP8 scale: " + name);
+            codes[scales.size() * 32 + block] = exponent;
+            for (size_t j = block * 32; j < (block + 1) * 32; ++j) {
+              const float q = e4m3(widenBfloat16(w[j]), s);
+              // E4M3 scaled by 2^-8 embeds exactly in binary16, including
+              // subnormals. Invert quant_e4m3_pair without rounding again.
+              const auto bits = std::bit_cast<uint16_t>(_Float16(q / s * 0x1p-8f));
+              codes[j] = ((bits >> 7) & 127) | ((bits >> 8) & 128);
+            }
+          } else {
+            for (auto &value : std::span(w + block * 32, 32))
+              value = roundBfloat16(e4m3(widenBfloat16(value), s));
+          }
         }
       });
+      if (codes) buffer = std::move(packed);
     }
     profile.load += profile.now() - started;
     profile.loaded += n * stride;
@@ -296,7 +316,12 @@ class Nano {
   void project(metal::CommandGraph &graph, const metal::MetalBuffer &x, const std::string &name,
                uint32_t n, Mode mode, uint32_t offset = 0) {
     auto y = gpu.view(output, offset * 4, n * 4);
-    ops::addNanoGemv(graph, x, matrix(name, n, x.sizeBytes() / 2, mode), y, n, mode == Mode::Expert);
+    const uint32_t k = x.sizeBytes() / 2;
+    const auto &w = matrix(name, n, k, mode);
+    if (!banks.empty() && mode == Mode::MXFP8)
+      graph.add("nano_gemv_mxfp8", {x, w, y}, k, {n / 8, 1, 1}, {256, 1, 1});
+    else
+      ops::addNanoGemv(graph, x, w, y, n, mode == Mode::Expert);
   }
 
   Row result(uint32_t n, uint32_t offset = 0, bool round = true) {
