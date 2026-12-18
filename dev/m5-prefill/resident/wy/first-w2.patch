@@ -1,0 +1,71 @@
+--- NemoChonk.mm
++++ NemoChonk.mm
+@@ -747 +747 @@
+-    const uint32_t tile = mpp ? 16 : 8;
++    unsigned bank = 0;
+@@ -778 +778,4 @@
+-        if (first) {
++        ++bank;
++        const bool mpp = this->mpp && (fast || bank == 2);
++        const uint32_t tile = mpp ? 16 : 8;
++        if (first || (!fast && mpp)) {
+@@ -787,0 +791 @@
++          if (fast) d.buffers[first ? 2 : 0].buffer = input;
+@@ -789,3 +792,0 @@
+-          // The next reader overwrites input after W2. W1 can use it
+-          // while all expert tiles are still gathering the latent.
+-          d.buffers[first ? 2 : 0].buffer = input;
+@@ -793 +794 @@
+-      } else if (grouped && mpp && name == "nano_activation" &&
++      } else if (grouped && fast && name == "nano_activation" &&
+@@ -835,0 +837 @@
++      unsigned layer = 0;
+@@ -837,0 +840,45 @@
++        if (layer == 5 && (d.pipelineName == "nano_mpp16" || d.pipelineName == "nano_ordered8")
++            && d.threadgroups.x == 12) {
++          auto *file = std::fopen("w2.bin", "wb");
++          if (!file) std::abort();
++          for (int r = 0; r <= 904; ++r)
++            std::fwrite(static_cast<const float *>(expertOutput.contents()) + r * layout::activation, 4, 7680, file);
++          std::fclose(file);
++        }
++        if (layer == 8) {
++          auto save = [&](const char *key, Buffer &b, int stride, int n, int size) {
++            auto *file = std::fopen(key, "wb");
++            if (!file) std::abort();
++            std::fwrite(static_cast<const char *>(b.contents()) + 904 * stride * size, size, n, file);
++            std::fclose(file);
++          };
++          if (d.pipelineName == "nano_read_norm") save("norm", input, layout::activation, 3072, 2);
++          if (d.pipelineName == "nano_activation") {
++            save("w1", output, layout::projection, 4096, 4);
++            save("act", input, layout::activation, 4096, 2);
++            if (const char *v = std::getenv("SWAP"))
++              static_cast<uint16_t *>(input.contents())[904 * layout::activation + 3224] =
++                  std::atoi(v) == 32 ? 0x4200 : 0x4210;
++          }
++          if (d.pipelineName == "nano_write") save("both", output, layout::projection, 4096 + 3072, 4);
++        }
++        if (d.pipelineName == "nano_write") {
++          if (layer == 6 && std::getenv("KEEP")) {
++            const int keep = std::atoi(std::getenv("KEEP"));
++            auto *data = static_cast<float *>(streams.contents());
++            auto *file = std::fopen("../ref/streams", "rb");
++            if (!file) std::abort();
++            for (int r = 0; r <= 904; ++r) {
++              std::array<float, 9216> saved;
++              if (std::fread(saved.data(), 4, 9216, file) != 9216) std::abort();
++              if (r != keep) std::copy(saved.begin(), saved.end(), data + r * 9216);
++            }
++            std::fclose(file);
++          } else if (layer == 6) {
++            auto *file = std::fopen("streams", "wb");
++            if (!file) std::abort();
++            std::fwrite(streams.contents(), 4, 9216 * 905, file);
++            std::fclose(file);
++          }
++          ++layer;
++        }
+@@ -855 +902 @@
+-        if (!observe) continue;
++        if (!observe || r != 904) continue;

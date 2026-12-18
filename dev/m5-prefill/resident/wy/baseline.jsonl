@@ -1,0 +1,3 @@
+{"mode": "fast", "run": 0, "rows": 1024, "seconds": 0.512359, "tps": 1998.5986388450285, "token": 9178}
+{"mode": "fast", "run": 1, "rows": 1024, "seconds": 0.513843, "tps": 1992.8266026782499, "token": 9178}
+{"mode": "fast", "run": 2, "rows": 1024, "seconds": 0.511697, "tps": 2001.1842946118506, "token": 9178}

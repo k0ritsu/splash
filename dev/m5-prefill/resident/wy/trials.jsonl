@@ -1,0 +1,6 @@
+{"trial": "base", "gpu_ms": 515.264, "kernels_ms": {"nano_attention_simd/16": 14.281, "nano_scores/128": 10.461, "nano_mpp16/12": 113.158, "nano_mpp16/128": 113.782, "nano_gdp_simd/384": 62.226, "nano_gdp_prepare/3": 5.827}}
+{"trial": "att", "gpu_ms": 493.044, "kernels_ms": {"nano_attention_fused/2": 8.349, "nano_mpp16/12": 113.18, "nano_mpp16/128": 114.002, "nano_gdp_simd/384": 61.45, "nano_gdp_prepare/3": 5.587}}
+{"trial": "wy", "gpu_ms": 455.094, "kernels_ms": {"nano_attention_fused/2": 8.37, "nano_mpp16/12": 113.51, "nano_mpp16/128": 114.405, "nano_gdp_wy/384": 17.606, "nano_gdp_wy_prepare/24": 8.894}}
+{"trial": "pair", "gpu_ms": 440.84, "kernels_ms": {"nano_attention_fused/2": 8.343, "nano_mpp16/12": 102.95, "nano_mpp16/128": 97.718, "nano_gdp_wy/384": 19.584, "nano_gdp_wy_prepare/24": 8.93}}
+{"trial": "full", "gpu_ms": 438.671, "kernels_ms": {"nano_attention_fused/2": 8.367, "nano_mpp16/12": 98.488, "nano_mpp16/128": 94.761, "nano_gdp_wy/384": 20.024, "nano_gdp_wy_prepare/24": 9.882}}
+{"trial": "reuse", "gpu_ms": 422.167, "kernels_ms": {"nano_attention_fused/2": 8.318, "nano_mpp16/12": 98.404, "nano_mpp16/128": 94.44, "nano_gdp_wy/384": 18.043, "nano_gdp_wy_prepare/24": 8.832}}

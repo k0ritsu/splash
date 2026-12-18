@@ -126,6 +126,7 @@ def compare(reference, candidate, ids, mode, exact=False):
         tv.append(np.abs(p - q).sum() / 2)
         if i + 1 < len(ids):
             losses -= lp[:, ids[i + 1]]
+    worst = int(np.argmax(tv))
     nll = losses / (len(ids) - 1)
     log(
         mode=mode,
@@ -139,7 +140,11 @@ def compare(reference, candidate, ids, mode, exact=False):
         mean_kl=np.mean(kl),
         mean_tv=np.mean(tv),
         p95_tv=np.percentile(tv, 95),
-        max_tv=max(tv),
+        max_tv=tv[worst],
+        max_tv_row=worst,
+        max_tv_top1=[int(z[worst, -VOCAB:].argmax()) for z in (a, b)],
+        tv_above_025=int(np.count_nonzero(np.array(tv) > 0.25)),
+        tv_above_05=int(np.count_nonzero(np.array(tv) > 0.5)),
         reference_nll=nll[0],
         reference_perplexity=math.exp(nll[0]),
         nll=nll[1],
