@@ -153,11 +153,12 @@ NANO_WIDE(nano_wide_mxfp8, true)
 // The exponent bias changes by 14 and kFP4Values includes a factor
 // of two. Keep the final multiply by the E8M0 scale in FP32.
 inline float2 nano_unpack_pair(nano_gemv::Codes c, uint j) {
-  const uint magnitude = c.packed & 0x77777777u;
-  const uint signs = c.packed & (magnitude + 0x77777777u) & 0x88888888u;
-  const uint mag = ((magnitude >> (4 * j)) & 0x00070007u) << 9;
-  const uint sign = ((signs >> (4 * j)) & 0x00080008u) << 12;
-  return float2(as_type<half2>(mag | sign) * 32768.h) * c.scale;
+  // For nibble n, 56 - 7n has low bits n % 8 and is negative only
+  // for n > 8, clearing the sign of -0. Shift by 9 for the half bits.
+  // The extra 1 in the upper half absorbs a borrow from the lower one.
+  const uint p = (c.packed >> (4 * j)) & 0x000f000fu;
+  const uint bits = (0x70017000u - p * 0x0e00u) & 0x8e008e00u;
+  return float2(as_type<half2>(bits) * 32768.h) * c.scale;
 }
 
 // Each step covers 64 inputs. Retain the two independent MMA chains

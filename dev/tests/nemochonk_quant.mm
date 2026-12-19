@@ -1,5 +1,5 @@
-// One nonzero weight per row isolates code, scale and activation addressing
-// without depending on the order in which the GPU combines partial sums.
+// One code or a pair with a shared scale gives an exact FP32 sum
+// independent of the order in which the GPU combines partial sums.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <bit>
@@ -37,7 +37,18 @@ int main() {
         static_cast<uint16_t *>(x.contents)[j] = std::bit_cast<unsigned>(input[j]) >> 16;
       }
       for (unsigned r = 0; r < n; ++r) {
-        const unsigned col = rng() % k, i = r * k + col;
+        const unsigned col = rng() % k;
+        // Cover all 256 pairs, including a negative low nibble next to zero.
+        // Keep single-code rows to catch errors that cancel within a pair.
+        if (fp4 && r < 256) {
+          const unsigned j = col & ~4u, i = r * k + j;
+          const unsigned shift = 4 * (j % 2);
+          weights[i / 2] = (r & 15) << shift;
+          weights[i / 2 + 2] = (r >> 4) << shift;
+          expected[r] = input[j] * decode(r & 15, true) + input[j + 4] * decode(r >> 4, true);
+          continue;
+        }
+        const unsigned i = r * k + col;
         const unsigned code = fp4 ? r % 16 : (r % 127) | ((r / 127 % 2) << 7);
         const int exponent = fp4 ? 120 + r % 15 : 10 + r % 237;
         if (fp4) weights[i / 2] = code << (4 * (i % 2));
