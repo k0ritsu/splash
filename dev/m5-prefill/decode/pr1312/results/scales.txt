@@ -1,0 +1,14 @@
+drop False
+{'quant_method': 'modelopt', 'quantization': {'quant_algo': 'MXFP8', 'kv_cache_quant_algo': None, 'exclude_modules': ['*lm_head', '*output'], 'packed_mxfp4_routed_experts': True}}
+resident Metal SHA256 matched 104
+all_tensors, all_weights, codes_mismatch, original_bf16_changes, all_min_max_exponent 104 1233125376 0 1160246216 56 120
+X elements, mismatch 262144 0
+peak, fused, floor1e-10 0.0 0.0 0.0
+peak, fused, floor1e-10 2.220446049250313e-16 2.220446e-16 0.0
+peak, fused, floor1e-10 4.440892098500626e-16 4.440892e-16 4.440892e-16
+peak, fused, floor1e-10 8.881784197001252e-16 8.881784e-16 8.881784e-16
+peak, fused, floor1e-10 2.9103830456733704e-11 2.910383e-11 2.910383e-11
+dense before and after mx 8.5 8.0
+routed before and after mx 8.5625 9.0
+floor,scale,decoded 0.0 8.673617379884035e-19 2.220446049250313e-16
+floor,scale,decoded 1e-10 2.2737367544323206e-13 0.0

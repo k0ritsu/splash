@@ -1,0 +1,8 @@
+prompt penalty: expected 1001, actual 1000, predicts=1
+minP=0: candidates=1, excluded probability=0.00146099
+lookup 1000 pending 1001 after resampling 1000
+strict EOS allowed on GPU? 1 CPU selected 2 expected 1000
+constraint selected 4294967295 expected 1000
+start 32 restored 32 engine end 32 Pixtral end 36 pixel requests 0 held 0
+before 1024 release 1 after 1024
+restores 3 starts 2 reused 1024

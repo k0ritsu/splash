@@ -1,0 +1,18 @@
+synthetic tests passed
+accepted 0 different 262144 max 0.162392 top 1049 1049
+accepted 0 vs external 8 identical different 0 max 0 top 1049 1049
+accepted 0 vs external 4 alone different 262144 max 0.162392 top 1049 1049
+accepted 0 vs external 8 modified different 0 max 0 top 1049 1049
+accepted 1 different 262144 max 0.263589 top 1049 1049
+accepted 1 vs external 8 identical different 0 max 0 top 1049 1049
+accepted 1 vs external 4 alone different 262144 max 0.263589 top 1049 1049
+accepted 1 vs external 8 modified different 0 max 0 top 1049 1049
+accepted 2 different 262143 max 0.219013 top 1049 1049
+accepted 2 vs external 8 identical different 0 max 0 top 1049 1049
+accepted 2 vs external 4 alone different 262143 max 0.219013 top 1049 1049
+accepted 2 vs external 8 modified different 0 max 0 top 1049 1049
+accepted 3 different 262142 max 0.34175 top 1049 1048
+accepted 3 vs external 8 identical different 0 max 0 top 1049 1049
+accepted 3 vs external 4 alone different 262142 max 0.34175 top 1049 1048
+accepted 3 vs external 8 modified different 0 max 0 top 1049 1049
+missing page different 262144 max 1.14239 top 1097 1097

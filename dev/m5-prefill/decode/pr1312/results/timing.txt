@@ -1,0 +1,20 @@
+local 2048 prefill 687.9502 713.2037 754.5157 669.8578 median 700.577 tokens/s 2923.3
+local 2048 decode 20.76 20.5582 20.9683 20.7615 median 20.7607 tokens/s 48.17
+local 8192 prefill 2844.0302 3038.0247 3193.4436 2764.0883 median 2941.0275 tokens/s 2785.42
+local 8192 decode 20.6065 20.7286 20.8606 20.9331 median 20.7946 tokens/s 48.09
+local 32768 prefill 13521.905 median 13521.905 tokens/s 2423.33
+local 32768 decode 21.4561 median 21.4561 tokens/s 46.61
+local W1 rotate 1.225895
+local W1 hot 1.19142
+local W2 rotate 1.214565
+local W2 hot 1.19044
+pr 2048 prefill 657.524 659.2179 654.237 660.3017 median 658.371 tokens/s 3110.71
+pr 2048 decode 21.3886 20.5729 20.0993 20.1674 median 20.3701 tokens/s 49.09
+pr 8192 prefill 2766.453 2743.3038 2718.823 2710.5977 median 2731.0634 tokens/s 2999.56
+pr 8192 decode 20.9191 20.1286 20.0164 20.441 median 20.2848 tokens/s 49.3
+pr 32768 prefill 11960.5129 median 11960.5129 tokens/s 2739.68
+pr 32768 decode 20.2847 median 20.2847 tokens/s 49.3
+pr W1 rotate 0.8577085
+pr W1 hot 0.7018335
+pr W2 rotate 0.9386875
+pr W2 hot 0.800125
