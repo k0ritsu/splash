@@ -17,7 +17,9 @@ samples = defaultdict(list)
 with (root / "replay.csv").open() as f:
     for row in csv.DictReader(f):
         if int(row["iteration"]) >= 4:
-            samples[row["series"], row["operation"], row["variant"]].append(float(row["gpu_ms"]))
+            samples[row["series"], row["operation"], row["variant"]].append(
+                float(row["gpu_ms"])
+            )
 for key, values in sorted(samples.items()):
     assert len(values) == 12
     print(*key, f"{median(values):.6f}")
@@ -30,7 +32,11 @@ for r in cross + short:
     assert r["input_sha256"] == cross[0]["input_sha256"]
     assert r["ids"] == cross[0]["ids"][: len(r["wall_gpu_ms"]) + 1]
 for tag in "OP":
-    print("separate wall", tag, mean(r["decode_s"] / 0.096 for r in short if r["tag"] == tag))
+    print(
+        "separate wall",
+        tag,
+        mean(r["decode_s"] / 0.096 for r in short if r["tag"] == tag),
+    )
 for field in (0, 1):
     for drop in (False, True):
         total = [[], []]
@@ -53,4 +59,9 @@ for key in ("n", "window", "input_sha256", "ids"):
     assert old[key] == new[key]
 for r in (old, new):
     assert len(r["ids"]) == 65
-    print("256K", r["prefill_s"], r["decode_s"] / 0.064, median(x[0] for x in r["wall_gpu_ms"]))
+    print(
+        "256K",
+        r["prefill_s"],
+        r["decode_s"] / 0.064,
+        median(x[0] for x in r["wall_gpu_ms"]),
+    )

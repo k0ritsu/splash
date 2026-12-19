@@ -9,7 +9,9 @@ out.mkdir(parents=True, exist_ok=False)
 source = Path("runtime/metal/kernels/decode/nano_gemv.metal")
 base = subprocess.check_output(["git", "show", f"06973137:{source}"], text=True)
 current = source.read_text()
-bank = current[current.index("// Decode two") : current.index("kernel void nano_bank_gemm")]
+bank = current[
+    current.index("// Decode two") : current.index("kernel void nano_bank_gemm")
+]
 alternate = bank.replace("nano_bank(", "nano_bankP(")
 (out / "both.metal").write_text(base + "\nnamespace vP {\n" + alternate + "\n}\n")
 
@@ -48,15 +50,39 @@ def build(tool, *args):
 
 
 flags = ["-O3", "-Wall", "-Wextra", "-Werror", "-Iruntime", "-mmacosx-version-min=26.4"]
-build("metal", "-std=metal4.0", *flags, "-c", out / "both.metal", "-o", out / "both.air")
+build(
+    "metal", "-std=metal4.0", *flags, "-c", out / "both.metal", "-o", out / "both.air"
+)
 objects = [
     Path("build/metal/decode") / p.with_suffix(".air").name
     for p in sorted(source.parent.glob("nano*.metal"))
     if p != source
 ]
-build("metallib", "build/metal/shared/residency.air", *objects, out / "both.air", "-o", out / "splash.metallib")
 build(
-    "clang++", "-std=c++20", *flags, "-Iruntime/model", "-fobjc-arc", out / "cross.mm",
-    "build/engine/main.o", "build/engine/libsplash.a", "-framework", "Foundation",
-    "-framework", "Metal", "-framework", "IOKit", "-framework", "IOSurface", "-o", out / "splash",
+    "metallib",
+    "build/metal/shared/residency.air",
+    *objects,
+    out / "both.air",
+    "-o",
+    out / "splash.metallib",
+)
+build(
+    "clang++",
+    "-std=c++20",
+    *flags,
+    "-Iruntime/model",
+    "-fobjc-arc",
+    out / "cross.mm",
+    "build/engine/main.o",
+    "build/engine/libsplash.a",
+    "-framework",
+    "Foundation",
+    "-framework",
+    "Metal",
+    "-framework",
+    "IOKit",
+    "-framework",
+    "IOSurface",
+    "-o",
+    out / "splash",
 )
